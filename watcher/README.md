@@ -6,9 +6,9 @@ Node service that turns `pairing_requests` / `scan_requests` rows into Claude AP
 
 **Since 2026-11-17: a Linux container on the home server, as the systemd unit `cellar27-watcher`.** It starts at boot, restarts on failure, logs to the journal, and writes a heartbeat that the host checks every 15 minutes, pushing an alert when the unit is down or unhealthy. An unhealthy-but-running watcher (`ok` false on two checks in a row) therefore alerts after 15 to 30 minutes. Setup and updating are in "Running under systemd" below.
 
-### Before that: the Windows laptop (kept disabled as a rollback)
+### Before that: the Windows laptop (retired)
 
-The task below is **disabled**, not deleted. To roll back: `sudo systemctl disable --now cellar27-watcher` on the server, then `Enable-ScheduledTask` and `Start-ScheduledTask` for `cellar27-watcher` on the laptop. Never run both for long: claims are atomic, so nothing is processed twice, but which one answers is a coin toss.
+The laptop rollback was retired on 2026-11-27, ten days after the move. The laptop's `watcher/.env` now holds only what the `scripts/` tools need (`SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY`), so the setup below can no longer run the watcher. It's kept as history. Rolling back now would mean restoring the watcher's other secrets first.
 
 A background `node.exe` process on Windows — no PM2, no Windows service. Logs go to `watcher/watcher.out.log` and `watcher/watcher.err.log` (gitignored).
 
