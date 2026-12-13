@@ -25,6 +25,10 @@
          connect-src  supabase REST + Realtime (wss) + the guest-label function.
                       Wildcarded rather than pinned to the project ref so a
                       config.local.js override still works in dev.
+         frame-src    the evening-mode music player: a youtube-nocookie embed,
+                      driven by postMessage. Deliberately NOT YouTube's IFrame
+                      API script, which can't be pinned or SRI-hashed; script-src
+                      stays as it was, so nothing from YouTube runs in this page.
        -->
   <meta http-equiv="Content-Security-Policy"
         content="default-src 'none';
@@ -32,6 +36,7 @@
                  style-src 'self' 'unsafe-inline';
                  img-src 'self' data: blob: https://*.supabase.co;
                  connect-src 'self' https://*.supabase.co wss://*.supabase.co;
+                 frame-src https://www.youtube-nocookie.com;
                  font-src 'self';
                  media-src 'self' blob:;
                  manifest-src 'self';

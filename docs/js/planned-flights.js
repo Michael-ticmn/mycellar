@@ -57,11 +57,24 @@ export async function deletePlannedFlight(id) {
   if (error) throw error;
 }
 
+// "Include music" on the sommelier forms, remembered per device. Unticked by
+// default: music is opt-in, and with it off the watcher neither asks for a
+// soundtrack nor spends YouTube lookups on one.
+const MUSIC_PREF_KEY = 'cellar27.includeMusic';
+export function includeMusicPref() {
+  try { return localStorage.getItem(MUSIC_PREF_KEY) === '1'; } catch { return false; }
+}
+export function setIncludeMusicPref(on) {
+  try { localStorage.setItem(MUSIC_PREF_KEY, on ? '1' : '0'); } catch { /* private mode */ }
+}
+
 // Fire a flight_plan AI request for a saved flight. The watcher returns
 // {food, prep} in pairing_responses.payload, which we then merge into the
 // planned_flights row. includeCellar=false because the picks are already
 // known and we don't want the prompt to re-pick from the wider cellar.
-export async function requestFlightPlanEnrichment(plan) {
+// includeMusic comes from the form's "Include music" box, or the remembered
+// choice when there is no form (a plan promoted from a guest's request).
+export async function requestFlightPlanEnrichment(plan, { includeMusic = includeMusicPref() } = {}) {
   const req = await createRequest({
     requestType: 'flight_plan',
     includeCellar: false,
@@ -69,7 +82,9 @@ export async function requestFlightPlanEnrichment(plan) {
     // narrative, food_hint, notes_hint) with its service key. Sending the
     // flight inline used to blow the 4096-byte context cap on larger
     // flights; see hydratePlanContext() in watcher/src/index.js.
-    context: { planned_flight_id: plan.id },
+    // include_music is sent explicitly both ways: the watcher treats a
+    // missing flag as "yes" for older app builds.
+    context: { planned_flight_id: plan.id, include_music: !!includeMusic },
   });
   const response = await waitForResponse(req.id);
   const payload = response.payload || {};
@@ -131,8 +146,9 @@ export async function requestFlightPlanEnrichment(plan) {
   // between deploying this and running that, the column may not exist. Folding it
   // into the patch above would make a missing column cost the whole enrichment
   // its food, prep and outside pours. Degrading to "no soundtrack" is the right
-  // failure.
-  if (payload.soundtrack !== undefined) {
+  // failure. Unticked "Include music" leaves an existing soundtrack alone: the
+  // watcher drops any it gets, and nothing here clears the column.
+  if (includeMusic && payload.soundtrack !== undefined) {
     try {
       await updatePlannedFlight(plan.id, { soundtrack: payload.soundtrack });
       patch.soundtrack = payload.soundtrack;

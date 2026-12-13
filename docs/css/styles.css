@@ -1297,6 +1297,13 @@ body.guest-mode .topbar .userbox { display: none; }
   margin-top: 0.5rem; font-size: 0.85rem; color: var(--muted);
 }
 .outside-pour-toggle input { width: auto; }
+/* A checkbox with its label on one line ("Include music"). The base label
+   rule is a stacked grid, so opt out of it. */
+.check-row {
+  display: flex; align-items: center; gap: 0.5rem;
+  min-height: 44px; font-size: 0.95rem; color: var(--text);
+}
+.check-row input { width: auto; margin: 0; }
 .pour-block-external { border-left-style: dashed; }
 .pour-serving { font-size: 0.85rem; font-style: italic; }
 
@@ -1558,9 +1565,14 @@ body.evening-mode main { max-width: none; padding: 0; }
 .planned-evening-entry .btn { font-size: 1.05rem; padding: 0.65rem 1.25rem; }
 .planned-evening-entry .btn:hover { background: var(--accent-2); text-decoration: none; }
 
+/* minmax(0, 1fr), not the implicit auto column: an auto track grows to its
+   widest unbreakable content, and the bar's nowrap title is exactly that. A
+   long plan title widened the whole view past a phone's edge, pushing Next
+   off-screen (found 2026-12-12 on "TEST soundtrack (copy of Oktoberfest 09/12)"). */
 .evening {
   position: fixed; inset: 0;
   display: grid; grid-template-rows: auto 1fr auto;
+  grid-template-columns: minmax(0, 1fr);
   height: 100dvh;
   background: var(--bg);
   z-index: 5;
@@ -1602,7 +1614,7 @@ body.evening-mode main { max-width: none; padding: 0; }
 }
 .evening-music { background: var(--surface); border-left: 1px solid var(--surface-2); }
 @media (max-width: 900px), (orientation: portrait) {
-  .evening-body { grid-template-columns: 1fr; overflow-y: auto; }
+  .evening-body { grid-template-columns: minmax(0, 1fr); overflow-y: auto; }
   .evening-course, .evening-music { overflow: visible; }
   .evening-music { border-left: 0; border-top: 1px solid var(--surface-2); }
 }
@@ -1668,6 +1680,25 @@ body.evening-mode main { max-width: none; padding: 0; }
   font-size: 0.95rem;
 }
 .evening-find a:hover { text-decoration: none; background: var(--surface-2); }
+.evening-play { min-height: 44px; padding: 0 0.9rem; font-size: 0.95rem; }
+
+/* In-app player. YouTube's terms: the player must stay visible and at least
+   200 x 200 px, so it is a compact card, never hidden behind audio-only. */
+.evening-player { margin: 0 0 1.25rem; display: grid; gap: 0.5rem; }
+.evening-player[hidden] { display: none; }
+.evening-player-frame iframe {
+  display: block; width: 100%; max-width: 356px; min-width: 200px; height: 200px;
+  border: 0; border-radius: var(--radius); background: #000;
+}
+.evening-now { margin: 0; font-size: 1rem; }
+.evening-now .muted { display: block; font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.08em; }
+.evening-player-controls { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.evening-player-controls button { min-height: 44px; min-width: 88px; }
+.evening-mini { min-height: 44px; padding: 0 0.75rem; font-size: 0.9rem; white-space: nowrap; }
+/* The same track list and player under a pairing / flight / drink-now answer. */
+.ask-music { margin-top: 1.5rem; }
+.ask-music .evening-player { margin: 0.5rem 0 1rem; }
+.evening-mini[hidden] { display: none; }
 
 .evening-nav > button { min-height: 52px; min-width: 110px; font-size: 1.1rem; }
 .evening-dots { flex: 1; display: flex; justify-content: center; flex-wrap: wrap; gap: 0.2rem; }

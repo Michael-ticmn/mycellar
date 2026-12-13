@@ -77,11 +77,19 @@ export function parsePairingResponse(text) {
   // ## Plan section is only emitted by flight_plan responses; for every
   // other request_type it'll be missing and payload stays null.
   const plan = extractJson(section(body, 'Plan'));
+  // ## Music is the ask types' soundtrack (pairing / flight / drink_now with
+  // "Include music"); flight_plan carries its soundtrack inside ## Plan. Both
+  // end up at payload.soundtrack, where the watcher and the app look for it.
+  const music = extractJson(section(body, 'Music'));
+  let payload = plan || null;
+  if (music && typeof music === 'object' && !Array.isArray(music)) {
+    payload = { ...(payload || {}), soundtrack: music };
+  }
   return {
     frontmatter,
     recommendations: parseRecommendations(section(body, 'Recommendations')),
     narrative: section(body, 'Narrative') || null,
-    payload: plan || null,
+    payload,
   };
 }
 

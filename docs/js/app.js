@@ -1,11 +1,12 @@
 import { getSession, signIn, onAuthChange } from './auth.js';
 import { listBottles, createBottle, deleteBottle, pourBottle, undoPour, getBottle, getBottlesByIds, updateBottle, saveEnrichment, findDuplicate } from './bottles.js';
 import { VARIETAL_NAMES, suggestDrinkWindow } from './varietal-windows.js';
-import { requestPairing, requestFlight, requestFlightExtras, requestDrinkNow } from './pairings.js';
+import { requestPairing, requestFlight, requestFlightExtras, requestDrinkNow, requestBottleMusic } from './pairings.js';
 import { onRequestCreated, watchClaim } from './pairing-bus.js';
 import {
   listPlannedFlights, getPlannedFlight, createPlannedFlight,
   updatePlannedFlight, deletePlannedFlight, requestFlightPlanEnrichment,
+  includeMusicPref, setIncludeMusicPref,
   attachPlannedFlightToShare, detachPlannedFlightFromShare,
   requestGuestWalkthrough,
 } from './planned-flights.js';
@@ -1908,6 +1909,7 @@ async function renderRecommendations(resultEl, response, opts = {}) {
       <h2>Picks</h2>
       <div class="grid">${cards.join('') || '<p class="muted">(no recommendations)</p>'}</div>
     </section>
+    ${askMusicHTML(response.payload?.soundtrack)}
     ${saveSection}`;
   $$('[data-bottle-id]', resultEl).forEach((node) => {
     node.addEventListener('click', () => {
@@ -1931,11 +1933,15 @@ function saveFlightFormHTML() {
       <label>Occasion date (optional)
         <input name="occasion_date" type="date" />
       </label>
+      <label class="check-row">
+        <input type="checkbox" name="include_music"${includeMusicPref() ? ' checked' : ''} />
+        Include music for the evening
+      </label>
       <div class="row">
         <button type="submit">Save flight &amp; plan</button>
         <button type="button" class="ghost" data-save-flight-cancel>Cancel</button>
       </div>
-      <p class="muted save-flight-hint">After saving we'll ask the sommelier to suggest food and prep — you can edit anything.</p>
+      <p class="muted save-flight-hint">After saving we'll ask the sommelier to suggest food and prep (and music, if ticked). You can edit anything.</p>
     </form>
   </section>`;
 }
@@ -1981,7 +1987,9 @@ function wireSaveFlight(resultEl, response, context) {
       });
       // Fire-and-forget the AI enrichment — the detail page subscribes
       // to the response itself, so we don't have to await it here.
-      requestFlightPlanEnrichment(saved).catch((err) => {
+      const includeMusic = fd.get('include_music') === 'on';
+      setIncludeMusicPref(includeMusic);
+      requestFlightPlanEnrichment(saved, { includeMusic }).catch((err) => {
         console.error('flight_plan enrichment failed:', err);
       });
       location.hash = `#/planned/${saved.id}`;
@@ -2195,6 +2203,7 @@ function mountPairing() {
   const result = $('#pairing-result');
   if (!form) return;
   restoreResult('pairing', result);
+  wireAskMusic(form, result);
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const fd = new FormData(form);
@@ -2204,6 +2213,7 @@ function mountPairing() {
         guests: numOrNull(fd.get('guests')) ?? 2,
         occasion: fd.get('occasion'),
         constraints: fd.get('constraints')?.trim() || null,
+        includeMusic: askedForMusic(fd),
       });
       await renderRecommendations(result, response);
       cacheResult('pairing', result);
@@ -2216,6 +2226,7 @@ function mountFlight() {
   const result = $('#flight-result');
   if (form) {
     restoreResult('flight', result);
+    wireAskMusic(form, result);
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
       const fd = new FormData(form);
@@ -2225,7 +2236,8 @@ function mountFlight() {
         const length = numOrNull(fd.get('length')) ?? 3;
         const food   = fd.get('food')?.trim()  || null;
         const notes  = fd.get('notes')?.trim() || null;
-        const { request, response } = await requestFlight({ theme, guests, length, food, notes });
+        const includeMusic = askedForMusic(fd);
+        const { request, response } = await requestFlight({ theme, guests, length, food, notes, includeMusic });
         // Stamp the request id onto the response so the Save handler can
         // record source_request_id without having to refetch.
         response.request_id = request.id;
@@ -2447,6 +2459,7 @@ async function renderPlannedDetail(root, plan) {
 
   const actionsHTML = `<section class="planned-actions">
     <button type="button" class="ghost" data-action="reask"${enrichmentPending ? ' disabled' : ''}>Re-ask the sommelier</button>
+    <label class="check-row"><input type="checkbox" data-reask-music${includeMusicPref() ? ' checked' : ''} /> Include music</label>
     <button type="button" class="ghost" data-action="delete">Delete this plan</button>
     <p class="error planned-error" hidden></p>
   </section>`;
@@ -2518,6 +2531,226 @@ function autoPhaseIndex(slideIdx, slideCount, phaseCount) {
   return Math.min(phaseCount - 1, Math.floor((i * phaseCount) / pourCount));
 }
 
+// Video ids come from the watcher's YouTube lookup (watcher/src/youtube.js),
+// never from the model. Checked again here before one goes into a URL.
+const YT_EMBED_ORIGIN = 'https://www.youtube-nocookie.com';
+const isYouTubeId = (s) => typeof s === 'string' && /^[A-Za-z0-9_-]{11}$/.test(s);
+
+function eveningPlayerHTML(t, hasNext) {
+  // controls=1 on purpose: YouTube's own play button is the fallback if a phone
+  // blocks autoplay and wants a tap inside the player, or if the postMessage
+  // commands behind our buttons ever stop working.
+  const src = `${YT_EMBED_ORIGIN}/embed/${t.youtube_id}?enablejsapi=1&autoplay=1&controls=1`
+    + `&playsinline=1&rel=0&origin=${encodeURIComponent(location.origin)}`;
+  const label = [t.artist, t.title].filter(Boolean).join(' · ');
+  return `<div class="evening-player-frame">
+      <iframe src="${escapeAttr(src)}" title="${escapeAttr(label || 'Music')}"
+        allow="autoplay; encrypted-media" referrerpolicy="strict-origin-when-cross-origin"></iframe>
+    </div>
+    <p class="evening-now"><span class="muted">Now playing</span>
+      <strong>${escapeHtml(t.artist || '')}</strong>${t.title ? ` · ${escapeHtml(t.title)}` : ''}</p>
+    <p class="muted evening-player-note" data-yt-note hidden></p>
+    <div class="evening-player-controls">
+      <button type="button" data-yt-toggle>Pause</button>
+      <button type="button" class="ghost" data-yt-next${hasNext ? '' : ' disabled'}>Next track</button>
+      <button type="button" class="ghost" data-yt-close>Close</button>
+    </div>`;
+}
+
+// One in-app player, used by evening mode and by the pairing / flight /
+// drink-now results. A plain youtube-nocookie iframe driven by postMessage,
+// not YouTube's IFrame API script: that script can't be version-pinned, and
+// this page holds the Supabase session in localStorage, so no third-party
+// script runs here (CSP: frame-src only). Same messages the API sends.
+// YouTube's terms shape the rest: the player stays visible (200 px tall at
+// least), playback starts only from a tap, and it pauses when the page is
+// hidden (no background play). destroy() stops it and drops its listeners.
+function createMusicPlayer(playerEl, { miniBtn = null } = {}) {
+  const player = { queue: [], pos: 0, frame: null, playing: false, heard: false, hello: null };
+  const ytSend = (msg) => {
+    const w = player.frame?.contentWindow;
+    if (w) w.postMessage(JSON.stringify({ ...msg, id: 1, channel: 'widget' }), YT_EMBED_ORIGIN);
+  };
+  const ytCommand = (func) => ytSend({ event: 'command', func, args: [] });
+  const syncPlayer = () => {
+    if (miniBtn) {
+      miniBtn.hidden = !player.frame;
+      miniBtn.textContent = player.playing ? 'Pause music' : 'Play music';
+    }
+    const toggle = $('[data-yt-toggle]', playerEl);
+    if (toggle) toggle.textContent = player.playing ? 'Pause' : 'Play';
+  };
+  const stopHello = () => { if (player.hello) { clearInterval(player.hello); player.hello = null; } };
+  const startTrack = () => {
+    stopHello();
+    const t = player.queue[player.pos];
+    const hasNext = player.pos < player.queue.length - 1;
+    playerEl.innerHTML = eveningPlayerHTML(t, hasNext);
+    playerEl.hidden = false;
+    player.frame = $('iframe', playerEl);
+    player.playing = true;   // autoplay was asked for; the player's events correct this
+    player.heard = false;
+    // The player only reports state after a "listening" handshake, and may not
+    // be ready on its load event, so repeat it until it answers (5 s at most).
+    let tries = 0;
+    player.hello = setInterval(() => {
+      if (player.heard || ++tries > 20) { stopHello(); return; }
+      ytSend({ event: 'listening' });
+    }, 250);
+    syncPlayer();
+  };
+  const playFrom = (tracks, i) => {
+    const queue = tracks.filter((t) => isYouTubeId(t?.youtube_id));
+    if (!queue.length) return;
+    player.queue = queue;
+    player.pos = Math.min(Math.max(i, 0), queue.length - 1);
+    startTrack();
+  };
+  const togglePlay = () => {
+    if (!player.frame) return;
+    ytCommand(player.playing ? 'pauseVideo' : 'playVideo');
+    player.playing = !player.playing;
+    syncPlayer();
+  };
+  const close = () => {
+    stopHello();
+    playerEl.innerHTML = '';   // removing the iframe stops the audio
+    playerEl.hidden = true;
+    player.frame = null; player.queue = []; player.playing = false;
+    syncPlayer();
+  };
+  const nextTrack = () => {
+    if (player.pos >= player.queue.length - 1) return;
+    player.pos++;
+    startTrack();
+  };
+  const onMessage = (e) => {
+    if (e.origin !== YT_EMBED_ORIGIN || !player.frame || e.source !== player.frame.contentWindow) return;
+    let d;
+    try { d = typeof e.data === 'string' ? JSON.parse(e.data) : e.data; } catch { return; }
+    if (!d || typeof d !== 'object') return;
+    player.heard = true;
+    // 100: gone; 101 / 150: the owner (often the label) doesn't allow embeds.
+    // The watcher's search asks for embeddable videos, but some still refuse.
+    // Skip to the next track, or say so and leave the search links.
+    if (d.event === 'onError') {
+      if (player.pos < player.queue.length - 1) { nextTrack(); return; }
+      const note = $('[data-yt-note]', playerEl);
+      if (note) { note.hidden = false; note.textContent = "YouTube won't play this track here. Use Find on YouTube below."; }
+      player.playing = false;
+      syncPlayer();
+      return;
+    }
+    const s = d.event === 'onStateChange' ? d.info
+            : d.event === 'infoDelivery' ? d.info?.playerState
+            : undefined;
+    if (s === 1) { player.playing = true; syncPlayer(); }
+    // 2 paused; -1 unstarted / 5 cued: autoplay was blocked (iOS often does),
+    // so the button must offer Play, not Pause.
+    else if (s === 2 || s === -1 || s === 5) { player.playing = false; syncPlayer(); }
+    else if (s === 0) {
+      if (player.pos < player.queue.length - 1) nextTrack();
+      else { player.playing = false; syncPlayer(); }
+    }
+  };
+  const onHidden = () => {
+    if (document.visibilityState === 'hidden' && player.frame && player.playing) {
+      ytCommand('pauseVideo');
+      player.playing = false;
+      syncPlayer();
+    }
+  };
+  const onClick = (e) => {
+    if (e.target.closest('[data-yt-toggle]')) togglePlay();
+    else if (e.target.closest('[data-yt-next]')) nextTrack();
+    else if (e.target.closest('[data-yt-close]')) close();
+  };
+  window.addEventListener('message', onMessage);
+  document.addEventListener('visibilitychange', onHidden);
+  playerEl.addEventListener('click', onClick);
+  miniBtn?.addEventListener('click', togglePlay);
+  return {
+    el: playerEl,
+    playFrom,
+    close,
+    destroy() {
+      close();
+      window.removeEventListener('message', onMessage);
+      document.removeEventListener('visibilitychange', onHidden);
+      playerEl.removeEventListener('click', onClick);
+      miniBtn?.removeEventListener('click', togglePlay);
+    },
+  };
+}
+
+// The Music section under a pairing / flight / drink-now result, when the ask
+// had "Include music" ticked. Play buttons carry their track, so the section
+// still works after restoreResult() puts the cached HTML back.
+function askMusicHTML(st) {
+  const list = (Array.isArray(st?.suggestions) ? st.suggestions : []).filter((t) => t && (t.artist || t.title));
+  if (!list.length) return '';
+  return `<section class="ask-music" data-music-section>
+    <h2>Music</h2>
+    ${st.arc ? `<p class="muted">${escapeHtml(st.arc)}</p>` : ''}
+    <div class="evening-player" data-player hidden></div>
+    <ul class="evening-tracks">${list.map((t) => {
+      const links = musicSearchLinks(t);
+      return `<li>
+        ${t.phase ? `<span class="soundtrack-phase">${escapeHtml(t.phase)}</span>` : ''}
+        <span class="evening-track"><strong>${escapeHtml(t.artist || '')}</strong>${t.title ? ` · ${escapeHtml(t.title)}` : ''}</span>
+        ${t.why ? `<span class="muted evening-why">${escapeHtml(t.why)}</span>` : ''}
+        <span class="evening-find">
+          ${isYouTubeId(t.youtube_id) ? `<button type="button" class="evening-play" data-yt-play="${escapeAttr(t.youtube_id)}"
+            data-yt-artist="${escapeAttr(t.artist || '')}" data-yt-title="${escapeAttr(t.title || '')}">▶ Play</button>` : ''}
+          <a href="${escapeAttr(links.youtube)}" target="_blank" rel="noopener">Find on YouTube</a>
+          <a href="${escapeAttr(links.spotify)}" target="_blank" rel="noopener">Find on Spotify</a>
+        </span>
+      </li>`;
+    }).join('')}</ul>
+  </section>`;
+}
+
+// Delegated on the result container, so it survives the innerHTML swaps of a
+// new answer or a restored one. One player per page; leaving the page stops it.
+function wireResultMusic(resultEl) {
+  let music = null;
+  const stop = () => {
+    music?.destroy();
+    music = null;
+    window.removeEventListener('hashchange', stop);
+  };
+  resultEl.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-yt-play]');
+    if (!btn) return;
+    const section = btn.closest('[data-music-section]');
+    const slot = section && $('[data-player]', section);
+    if (!slot) return;
+    if (music && music.el !== slot) stop();   // a new answer replaced the section
+    if (!music) {
+      music = createMusicPlayer(slot);
+      window.addEventListener('hashchange', stop);
+    }
+    const buttons = $$('[data-yt-play]', section);
+    const tracks = buttons.map((b) => ({
+      youtube_id: b.dataset.ytPlay, artist: b.dataset.ytArtist || '', title: b.dataset.ytTitle || '',
+    }));
+    music.playFrom(tracks, buttons.indexOf(btn));
+  });
+}
+
+// "Include music" on an ask form (pairing, flight, drink now): ticked from
+// the remembered choice, and the result panel's Play buttons wired.
+function wireAskMusic(form, resultEl) {
+  const box = form.querySelector('input[name="include_music"]');
+  if (box) box.checked = includeMusicPref();
+  if (resultEl) wireResultMusic(resultEl);
+}
+function askedForMusic(fd) {
+  const on = fd.get('include_music') === 'on';
+  setIncludeMusicPref(on);
+  return on;
+}
+
 function musicSearchLinks(t) {
   const q = encodeURIComponent([t.artist, t.title].filter(Boolean).join(' '));
   return {
@@ -2568,11 +2801,15 @@ async function mountEvening(root, id) {
     <header class="evening-bar">
       <a class="evening-exit" href="#/planned/${escapeAttr(id)}" aria-label="Exit evening mode">✕ Exit</a>
       <span class="evening-title">${escapeHtml(plan.title || "Tonight's flight")}</span>
+      <button type="button" class="ghost evening-mini" data-yt-mini hidden>Pause music</button>
       <span class="evening-wake muted" data-wake></span>
     </header>
     <div class="evening-body">
       <section class="evening-course" data-course aria-live="polite"></section>
-      <aside class="evening-music" data-music aria-label="Music"></aside>
+      <aside class="evening-music" aria-label="Music">
+        <div class="evening-player" data-player hidden></div>
+        <div data-music></div>
+      </aside>
     </div>
     <footer class="evening-nav">
       <button type="button" class="ghost" data-ev="prev">‹ Back</button>
@@ -2587,12 +2824,14 @@ async function mountEvening(root, id) {
   const prevBtn  = $('[data-ev="prev"]', root);
   const nextBtn  = $('[data-ev="next"]', root);
 
+  let shownPhase = 0;
   const paint = () => {
     const slide = slides[state.idx];
     courseEl.innerHTML = slide.kind === 'welcome'
       ? eveningWelcomeHTML(plan, slides)
       : eveningPourHTML(plan, slide, slides[state.idx + 1] || null, picks.length);
     const phaseIdx = state.pin ?? autoPhaseIndex(state.idx, slides.length, phases.length);
+    shownPhase = phaseIdx;
     musicEl.innerHTML = eveningMusicHTML(plan, phases, phaseIdx, state.pin != null, state.idx === 0);
     dotsEl.innerHTML = slides.map((s, i) => `<button type="button" class="evening-dot${i === state.idx ? ' active' : ''}"
       data-ev-go="${i}" aria-label="${i === 0 ? 'Welcome' : `Pour ${i}`}"${i === state.idx ? ' aria-current="step"' : ''}></button>`).join('');
@@ -2614,7 +2853,18 @@ async function mountEvening(root, id) {
     const b = e.target.closest('[data-ev-go]');
     if (b) go(Number(b.dataset.evGo));
   });
+  // In-app playback (createMusicPlayer). Music carries on across courses;
+  // Close, or leaving evening mode, stops it.
+  const music = createMusicPlayer($('[data-player]', root), { miniBtn: $('[data-yt-mini]', root) });
+
   musicEl.addEventListener('click', (e) => {
+    const play = e.target.closest('[data-yt-play]');
+    if (play) {
+      const tracks = (phases[shownPhase]?.tracks || []).filter((t) => isYouTubeId(t.youtube_id));
+      const i = tracks.findIndex((t) => t.youtube_id === play.dataset.ytPlay);
+      if (i >= 0) music.playFrom(tracks, i);
+      return;
+    }
     const chip = e.target.closest('[data-phase]');
     if (chip) { state.pin = Number(chip.dataset.phase); paint(); return; }
     if (e.target.closest('[data-phase-auto]')) { state.pin = null; paint(); }
@@ -2669,6 +2919,7 @@ async function mountEvening(root, id) {
     active = false;
     document.removeEventListener('keydown', onKey);
     document.removeEventListener('visibilitychange', onVisible);
+    music.destroy();
     if (lock) lock.release().catch(() => {});
   };
 
@@ -2772,7 +3023,7 @@ function eveningPourHTML(plan, slide, nextSlide, pourCount) {
 
 function eveningMusicHTML(plan, phases, phaseIdx, pinned, isWelcome) {
   if (!phases.length) {
-    return `<h2>Music</h2><p class="muted">No soundtrack on this plan. Re-ask the sommelier from the plan page to get one.</p>`;
+    return `<h2>Music</h2><p class="muted">No soundtrack on this plan. Re-ask the sommelier from the plan page with "Include music" ticked to get one.</p>`;
   }
   const arc = plan.soundtrack?.arc;
   const phase = phases[phaseIdx] || phases[0];
@@ -2790,6 +3041,7 @@ function eveningMusicHTML(plan, phases, phaseIdx, pinned, isWelcome) {
         <span class="evening-track"><strong>${escapeHtml(t.artist || '')}</strong>${t.title ? ` · ${escapeHtml(t.title)}` : ''}</span>
         ${t.why ? `<span class="muted evening-why">${escapeHtml(t.why)}</span>` : ''}
         <span class="evening-find">
+          ${isYouTubeId(t.youtube_id) ? `<button type="button" class="evening-play" data-yt-play="${escapeAttr(t.youtube_id)}">▶ Play</button>` : ''}
           <a href="${escapeAttr(links.youtube)}" target="_blank" rel="noopener">Find on YouTube</a>
           <a href="${escapeAttr(links.spotify)}" target="_blank" rel="noopener">Find on Spotify</a>
         </span>
@@ -3095,8 +3347,10 @@ function wirePlannedDetail(root, plan) {
     btn.disabled = true;
     btn.textContent = 'Asking…';
     try {
+      const includeMusic = !!$('[data-reask-music]', root)?.checked;
+      setIncludeMusicPref(includeMusic);
       const fresh = await getPlannedFlight(id);
-      await requestFlightPlanEnrichment(fresh);
+      await requestFlightPlanEnrichment(fresh, { includeMusic });
       const updated = await getPlannedFlight(id);
       if (updated) await renderPlannedDetail(root, updated);
     } catch (err) {
@@ -3122,11 +3376,15 @@ async function mountDrinkNow() {
   const dnResult = $('#drink-now-result');
   if (dnForm) {
     restoreResult('drink-now', dnResult);
+    wireAskMusic(dnForm, dnResult);
     dnForm.addEventListener('submit', async (e) => {
       e.preventDefault();
       const fd = new FormData(dnForm);
       await withBusySubmit(dnForm, dnResult, 'Asking your sommelier…', async () => {
-        const { response } = await requestDrinkNow({ notes: fd.get('notes')?.trim() || null });
+        const { response } = await requestDrinkNow({
+          notes: fd.get('notes')?.trim() || null,
+          includeMusic: askedForMusic(fd),
+        });
         await renderRecommendations(dnResult, response);
         cacheResult('drink-now', dnResult);
       });
@@ -3673,7 +3931,9 @@ function renderBottleDetailHTML(b, frontUrl, backUrl) {
         <button data-action="edit" class="ghost">Edit</button>
         <button data-action="delete" class="ghost">Delete</button>
         ${detailsBtn}
+        <button data-action="music" class="ghost">Music for this bottle</button>
       </div>
+      <div class="bottle-music" data-bottle-music></div>
       ${b.details ? `<section class="bottle-details-section narrative-block">
         <div class="narrative-head"><h2>More info</h2>${speakBtnHTML()}</div>
         <div class="narrative">${renderDetailsHTML(b.details)}</div>
@@ -3688,9 +3948,35 @@ function wireBottleDetail(root, bottle) {
     img.addEventListener('click', () => openLightbox(img.dataset.zoom));
   });
 
+  // "Music for this bottle": its answer survives the page re-rendering after
+  // a pour or an edit (cached per bottle), and its Play buttons use the shared
+  // player. Cached right after rendering, so a restored panel never autoplays.
+  const musicEl = $('[data-bottle-music]', root);
+  const musicKey = `bottle-music:${bottle.id}`;
+  if (musicEl) {
+    restoreResult(musicKey, musicEl);
+    wireResultMusic(musicEl);
+  }
+
   root.addEventListener('click', async (e) => {
     const action = e.target.closest('[data-action]')?.dataset.action;
     if (!action) return;
+    if (action === 'music') {
+      const btn = e.target.closest('button');
+      btn.disabled = true; btn.textContent = 'Picking music…';
+      musicEl.innerHTML = '<p class="muted">Asking your sommelier for music… (about a minute)</p>';
+      try {
+        const response = await requestBottleMusic(bottle);
+        const html = askMusicHTML(response.payload?.soundtrack);
+        musicEl.innerHTML = html || '<p class="muted">The sommelier had no music for this one. Try again.</p>';
+        if (html) cacheResult(musicKey, musicEl);
+      } catch (err) {
+        musicEl.innerHTML = '';
+        showToast(friendlyError(err));
+      }
+      btn.disabled = false; btn.textContent = 'Music for this bottle';
+      return;
+    }
     if (action === 'pour') {
       try {
         await pourBottle(bottle.id);

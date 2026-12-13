@@ -35,8 +35,11 @@ alter table planned_flights
 -- to guests until it is named here. That projection is a privacy boundary,
 -- not an oversight: `prep` and `user_notes` are host-side and stay omitted.
 --
--- Re-runs the definition from 0013_guest_plan_view with 'soundtrack' added.
--- Idempotent, and keeps the same search_path lockdown and grants.
+-- Starts from the 0017 definition (search_path pinned to pg_catalog, public;
+-- every table schema-qualified) and adds only the 'soundtrack' key. An
+-- earlier draft of this file re-ran the 0013 definition instead, which would
+-- have undone 0017's hardening; that draft was never applied (checked live
+-- 2026-12-12). Idempotent, same grants.
 --
 -- Incidental note for whoever reads this next: the picks scan below casts
 -- elem->>'bottle_id' to uuid across EVERY pick, including the outside pours
@@ -47,15 +50,15 @@ alter table planned_flights
 ------------------------------------------------------------------
 create or replace function cellar27_share_get_planned_flight(p_token text)
 returns jsonb
-language plpgsql stable security definer set search_path = public as $$
+language plpgsql stable security definer set search_path = pg_catalog, public as $$
 declare
   v_link_id uuid;
   v_owner   uuid;
-  v_plan    planned_flights%rowtype;
+  v_plan    public.planned_flights%rowtype;
   v_bottles jsonb;
 begin
   select id, owner_user_id into v_link_id, v_owner
-    from share_links
+    from public.share_links
    where token       = p_token
      and revoked_at is null
      and expires_at  > now();
@@ -64,7 +67,7 @@ begin
   end if;
 
   select * into v_plan
-    from planned_flights
+    from public.planned_flights
    where shared_via_link_id = v_link_id
      and user_id = v_owner;
 
@@ -72,9 +75,6 @@ begin
     return null;
   end if;
 
-  -- Sanitized bottles for each pick. Queried directly (security definer
-  -- bypasses RLS) with the safe columns projected explicitly rather than
-  -- to_jsonb() - drop, so a future column on bottles can't accidentally leak.
   select coalesce(jsonb_agg(jsonb_build_object(
            'id',                 b.id,
            'producer',           b.producer,
@@ -92,7 +92,7 @@ begin
            'details',            b.details
          )), '[]'::jsonb)
     into v_bottles
-    from bottles b
+    from public.bottles b
    where b.user_id = v_owner
      and b.id = any (
        select (elem->>'bottle_id')::uuid

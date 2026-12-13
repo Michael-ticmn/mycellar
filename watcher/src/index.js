@@ -2,7 +2,8 @@ import { basename, extname } from 'node:path';
 import { hostname } from 'node:os';
 import { createClient } from '@supabase/supabase-js';
 import { CONFIG } from './config.js';
-import { renderPairingRequest, renderScanRequest, picksOnHand } from './render.js';
+import { renderPairingRequest, renderScanRequest, picksOnHand, wantsMusic } from './render.js';
+import { attachYouTubeIds } from './youtube.js';
 import { getWeather } from './weather.js';
 import { parsePairingResponse, parseScanResponse } from './parse.js';
 import { askClaude, describeFailure } from './claude.js';
@@ -616,11 +617,30 @@ async function completePairing(claimed, text) {
     if (dropped) log(`pairing ${claimed.id}: dropped ${dropped} pick(s) not on hand in the request's snapshot`);
   }
 
+  // Soundtrack: honor the host's "Include music" (a soundtrack they didn't ask
+  // for is dropped, not shown), and give each track a YouTube id the app can
+  // play. The ids come from YouTube's search, never from the model; with no
+  // YOUTUBE_API_KEY this is a no-op and the app keeps its search links.
+  const payload = parsed.payload;
+  if (payload && typeof payload === 'object') {
+    if (!wantsMusic(claimed)) {
+      if ('soundtrack' in payload) {
+        delete payload.soundtrack;
+        log(`pairing ${claimed.id}: music not requested; dropped the soundtrack`);
+      }
+    } else if (payload.soundtrack && typeof payload.soundtrack === 'object') {
+      const { looked, found } = await attachYouTubeIds(payload.soundtrack);
+      if (looked) log(`pairing ${claimed.id}: YouTube ids for ${found} of ${looked} soundtrack tracks`);
+    }
+  }
+
   const { error: insErr } = await sb.from('pairing_responses').insert({
     request_id: claimed.id,
     recommendations,
     narrative: parsed.narrative,
-    payload: parsed.payload,
+    // An ask whose only payload was an unrequested soundtrack stores null, as
+    // it did before music existed.
+    payload: payload && typeof payload === 'object' && !Object.keys(payload).length ? null : payload,
   });
   if (insErr && !isDuplicateKey(insErr)) throw insErr;
   if (insErr) log(`pairing ${claimed.id}: response already stored; finishing`);

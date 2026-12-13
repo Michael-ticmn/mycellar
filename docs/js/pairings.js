@@ -1,14 +1,16 @@
 import { createRequest, waitForResponse } from './pairing-bus.js';
 
-export async function requestPairing({ dish, guests, occasion, constraints }) {
+// includeMusic: the form's "Include music" box. The watcher adds a soundtrack
+// (and YouTube lookups) only when it is true.
+export async function requestPairing({ dish, guests, occasion, constraints, includeMusic = false }) {
   const req = await createRequest({
     requestType: 'pairing',
-    context: { dish, guests, occasion, constraints },
+    context: { dish, guests, occasion, constraints, include_music: !!includeMusic },
   });
   return { request: req, response: await waitForResponse(req.id) };
 }
 
-export async function requestFlight({ theme, guests, length, food, notes }) {
+export async function requestFlight({ theme, guests, length, food, notes, includeMusic = false }) {
   const req = await createRequest({
     requestType: 'flight',
     context: {
@@ -17,6 +19,7 @@ export async function requestFlight({ theme, guests, length, food, notes }) {
       length,
       food:  food  || null,
       notes: notes || null,
+      include_music: !!includeMusic,
     },
   });
   return { request: req, response: await waitForResponse(req.id) };
@@ -33,10 +36,32 @@ export async function requestFlightExtras({ themeHint }) {
   return { request: req, response: await waitForResponse(req.id) };
 }
 
-export async function requestDrinkNow({ notes }) {
+// "Music for this bottle" (bottle page): music only, for a bottle the owner has
+// already chosen. Sent as drink_now with kind 'music' (watcher render.js,
+// isMusicOnly), so it needs no new request type. Resolves to the response row;
+// the soundtrack is at payload.soundtrack.
+export async function requestBottleMusic(bottle) {
+  const pick = (k) => bottle?.[k] ?? null;
   const req = await createRequest({
     requestType: 'drink_now',
-    context: { notes: notes || null },
+    includeCellar: false,
+    context: {
+      kind: 'music',
+      include_music: true,
+      bottle: {
+        producer: pick('producer'), wine_name: pick('wine_name'), varietal: pick('varietal'),
+        vintage: pick('vintage'), region: pick('region'), country: pick('country'),
+        style: pick('style'), sweetness: pick('sweetness'), body: pick('body'),
+      },
+    },
+  });
+  return waitForResponse(req.id);
+}
+
+export async function requestDrinkNow({ notes, includeMusic = false }) {
+  const req = await createRequest({
+    requestType: 'drink_now',
+    context: { notes: notes || null, include_music: !!includeMusic },
   });
   return { request: req, response: await waitForResponse(req.id) };
 }
