@@ -1667,6 +1667,15 @@ body.evening-mode main { max-width: none; padding: 0; }
 .evening-tracks { list-style: none; margin: 0; padding: 0; display: grid; gap: 1.1rem; }
 .evening-tracks li { display: grid; gap: 0.3rem; }
 .evening-track { font-size: 1.1rem; }
+/* Playing / Played next to a track's name (markTracks). */
+.track-flag {
+  display: inline-block; margin-left: 0.5rem; padding: 0.1rem 0.55rem;
+  border-radius: 999px; font-size: 0.72rem; font-weight: 600;
+  letter-spacing: 0.06em; text-transform: uppercase; vertical-align: middle;
+  white-space: nowrap;
+}
+.track-flag.playing { background: var(--highlight); color: var(--bg); }
+.track-flag.played { border: 1px solid var(--surface-2); color: var(--muted); }
 .evening-why { font-size: 0.95rem; }
 .evening-find { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.2rem; }
 .evening-find a {

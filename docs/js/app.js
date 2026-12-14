@@ -1935,6 +1935,8 @@ function restoreResult(key, resultEl) {
   const html = _aiResultCache.get(key);
   if (!html || !resultEl) return false;
   resultEl.innerHTML = html;
+  // A restored list has no player behind it yet, so no Playing/Played flags.
+  $$('.track-flag', resultEl).forEach((n) => n.remove());
   // Re-wire bottle-card click handlers — they're lost when innerHTML is
   // replaced (raw innerHTML doesn't carry attached listeners).
   $$('[data-bottle-id]', resultEl).forEach((node) => {
@@ -2665,18 +2667,25 @@ function eveningPlayerHTML(t, hasNext) {
 //   miniBtn - evening mode's top-bar Play/Pause music button.
 //   loop    - when the list runs out, start it again. Evening mode: a course's
 //             tracks repeat until the course changes. Needs two tracks or more.
+//   onTracks  - called with trackState() whenever it may have changed, so a
+//             track list can flag its rows (markTracks).
 //   follow(tracks, label) - evening mode, on every course change: the new
 //             course's music takes over when the current song ends, and Next
 //             track goes straight to it. Nothing starts if nothing is playing.
+//   trackState() - { playing, played }: the id of the track loaded now (null
+//             once closed) and the ids of every track that has started playing
+//             in this player. A track YouTube refuses never starts, so it is
+//             never counted as played.
 const FULL_VOLUME = 100;
 const FADE_IN_MS = 2500;
 const FADE_OUT_MS = 2000;
 const CLOSE_FADE_MS = 800;
 const LOAD_WATCHDOG_MS = 6000;
 
-function createMusicPlayer(playerEl, { miniBtn = null, loop = false } = {}) {
+function createMusicPlayer(playerEl, { miniBtn = null, loop = false, onTracks = null } = {}) {
   const player = {
     queue: [], pos: 0, frame: null, playing: false, heard: false, hello: null,
+    played: new Set(), // ids of tracks that started playing here (trackState)
     pending: null,     // { tracks, label }: the next course's list, taken when this song ends
     gen: 0,            // bumped on every track change and stop; late timers check it
     state: null,       // last player state reported for this track
@@ -2724,7 +2733,13 @@ function createMusicPlayer(playerEl, { miniBtn = null, loop = false } = {}) {
   const current = () => player.queue[player.pos];
   const hasNext = () => !!player.pending || player.pos < player.queue.length - 1
     || (loop && player.queue.length > 1);
+  const trackState = () => {
+    const id = player.frame ? (current()?.youtube_id || null) : null;
+    // A refused track that ended the list stays loaded but never plays.
+    return { playing: id && id !== player.refusedId ? id : null, played: new Set(player.played) };
+  };
   const syncPlayer = () => {
+    onTracks?.(trackState());
     if (miniBtn) {
       miniBtn.hidden = !player.frame;
       miniBtn.textContent = player.playing ? 'Pause music' : 'Play music';
@@ -2929,6 +2944,8 @@ function createMusicPlayer(playerEl, { miniBtn = null, loop = false } = {}) {
     if (s === 1) {
       player.playing = true;
       player.errors = 0;
+      const id = current()?.youtube_id;
+      if (id) player.played.add(id);
       if (player.fadeInDue) { player.fadeInDue = false; fadeTo(FULL_VOLUME, FADE_IN_MS); }
       syncPlayer();
     }
@@ -2965,6 +2982,7 @@ function createMusicPlayer(playerEl, { miniBtn = null, loop = false } = {}) {
     playFrom,
     follow,
     close,
+    trackState,
     destroy() {
       teardown();
       window.removeEventListener('message', onMessage);
@@ -3002,6 +3020,29 @@ function askMusicHTML(st, { heading = 'Music' } = {}) {
   </section>`;
 }
 
+// Flag each row of a track list against the player's trackState(): "Playing"
+// on the track loaded now, "Played" on tracks that have started before. Rows
+// are matched by their Play button's video id; a row without one (no video
+// found) never gets a flag.
+function markTracks(container, { playing = null, played = new Set() } = {}) {
+  if (!container) return;
+  $$('[data-yt-play]', container).forEach((btn) => {
+    const row = btn.closest('li');
+    const name = row && $('.evening-track', row);
+    if (!name) return;
+    const id = btn.dataset.ytPlay;
+    const kind = id === playing ? 'playing' : played.has(id) ? 'played' : null;
+    let flag = $('.track-flag', name);
+    if (!kind) { flag?.remove(); return; }
+    if (!flag) {
+      flag = document.createElement('span');
+      name.appendChild(flag);
+    }
+    flag.className = `track-flag ${kind}`;
+    flag.textContent = kind === 'playing' ? '♪ Playing' : '✓ Played';
+  });
+}
+
 // Delegated on the result container, so it survives the innerHTML swaps of a
 // new answer or a restored one. One player per page; leaving the page stops it.
 function wireResultMusic(resultEl) {
@@ -3019,7 +3060,7 @@ function wireResultMusic(resultEl) {
     if (!slot) return;
     if (music && music.el !== slot) stop();   // a new answer replaced the section
     if (!music) {
-      music = createMusicPlayer(slot);
+      music = createMusicPlayer(slot, { onTracks: (s) => markTracks(section, s) });
       window.addEventListener('hashchange', stop);
     }
     const buttons = $$('[data-yt-play]', section);
@@ -3188,6 +3229,7 @@ async function mountEvening(root, id) {
     musicEl.innerHTML = eveningMusicHTML(plan, phases, phaseIdx, state.pin != null, state.idx === 0);
     // If music is playing, this course's tracks take over when the song ends.
     music.follow(phases[phaseIdx]?.tracks, phases[phaseIdx]?.label);
+    markTracks(musicEl, music.trackState());
     dotsEl.innerHTML = slides.map((s, i) => `<button type="button" class="evening-dot${i === state.idx ? ' active' : ''}"
       data-ev-go="${i}" aria-label="${i === 0 ? 'Welcome' : `Pour ${i}`}"${i === state.idx ? ' aria-current="step"' : ''}></button>`).join('');
     prevBtn.disabled = state.idx === 0;
@@ -3212,7 +3254,12 @@ async function mountEvening(root, id) {
   // course change the song playing finishes, then the new course's tracks
   // play, and a course's list repeats until the course changes. Close, or
   // leaving evening mode, stops it.
-  const music = createMusicPlayer($('[data-player]', root), { miniBtn: $('[data-yt-mini]', root), loop: true });
+  // Its flags (markTracks) follow the player across courses: paint() redraws
+  // the list for each course and flags it again from trackState().
+  const music = createMusicPlayer($('[data-player]', root), {
+    miniBtn: $('[data-yt-mini]', root), loop: true,
+    onTracks: (s) => markTracks(musicEl, s),
+  });
 
   // A plan with no music yet: add it here, then reopen evening mode on the
   // same course (its index is saved per plan) with the music in place.
