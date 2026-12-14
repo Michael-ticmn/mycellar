@@ -617,9 +617,10 @@ async function completePairing(claimed, text) {
     if (dropped) log(`pairing ${claimed.id}: dropped ${dropped} pick(s) not on hand in the request's snapshot`);
   }
 
-  // Soundtrack: honor the host's "Include music" (a soundtrack they didn't ask
-  // for is dropped, not shown), and give each track a YouTube id the app can
-  // play. The ids come from YouTube's search, never from the model; with no
+  // Soundtrack: kept only on a request that asked for music (render.js
+  // wantsMusic: a music-only request, or an older app's "Include music"); one
+  // the host didn't ask for is dropped, not shown. Each kept track gets a
+  // YouTube id the app can play. The ids come from YouTube's search, never from the model; with no
   // YOUTUBE_API_KEY this is a no-op and the app keeps its search links.
   const payload = parsed.payload;
   if (payload && typeof payload === 'object') {

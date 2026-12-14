@@ -1281,6 +1281,8 @@ body.guest-mode .topbar .userbox { display: none; }
   color: var(--highlight);
 }
 .soundtrack-track { font-size: 0.95rem; }
+.soundtrack-group { display: grid; gap: 0.35rem; }
+.soundtrack-group + .soundtrack-group { margin-top: 1rem; }
 
 /* Outside pours - a beer/cider/cocktail the flight leans on that the cellar
    doesn't stock. Dashed edge marks them as not-a-bottle at a glance. */
@@ -1297,13 +1299,6 @@ body.guest-mode .topbar .userbox { display: none; }
   margin-top: 0.5rem; font-size: 0.85rem; color: var(--muted);
 }
 .outside-pour-toggle input { width: auto; }
-/* A checkbox with its label on one line ("Include music"). The base label
-   rule is a stacked grid, so opt out of it. */
-.check-row {
-  display: flex; align-items: center; gap: 0.5rem;
-  min-height: 44px; font-size: 0.95rem; color: var(--text);
-}
-.check-row input { width: auto; margin: 0; }
 .pour-block-external { border-left-style: dashed; }
 .pour-serving { font-size: 0.85rem; font-style: italic; }
 

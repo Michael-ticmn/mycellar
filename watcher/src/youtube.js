@@ -1,5 +1,5 @@
-// YouTube video ids for a flight plan's soundtrack, so evening mode can play a
-// track in the app instead of opening a search.
+// YouTube video ids for a soundtrack (a plan's, a bottle's or an answer's), so
+// the app can play a track itself instead of opening a search.
 //
 // The model only ever NAMES artists and titles (render.js: "NAMES ONLY, never
 // links") because it has no network and any id it wrote would be invented.
@@ -12,15 +12,17 @@
 // throws, and never blocks or fails the request.
 //
 // Quota: search.list costs 100 units of the default 10,000 a day, so about 100
-// lookups a day. A soundtrack has 2 to 4 suggestions, and lookups only run when
-// the host ticked "Include music".
+// lookups a day. Music comes only from a music-only request the host taps for
+// ("Add music", "Music for this bottle"), never with every ask or re-ask. A
+// plan's has 3 or 4 tracks for each of 2 or 3 phases (12 at most, so 1,200
+// units); a bottle's or an answer's has 3 or 4.
 
 const ts = () => new Date().toISOString();
 const log = (...a) => console.log(ts(), '[youtube]', ...a);
 
 const API = 'https://www.googleapis.com/youtube/v3/search';
 const TIMEOUT_MS = 5000;
-const MAX_SUGGESTIONS = 4;
+const MAX_SUGGESTIONS = 12;
 const ID_RE = /^[A-Za-z0-9_-]{11}$/;
 
 export const isYouTubeId = (s) => typeof s === 'string' && ID_RE.test(s);

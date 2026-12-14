@@ -57,24 +57,13 @@ export async function deletePlannedFlight(id) {
   if (error) throw error;
 }
 
-// "Include music" on the sommelier forms, remembered per device. Unticked by
-// default: music is opt-in, and with it off the watcher neither asks for a
-// soundtrack nor spends YouTube lookups on one.
-const MUSIC_PREF_KEY = 'cellar27.includeMusic';
-export function includeMusicPref() {
-  try { return localStorage.getItem(MUSIC_PREF_KEY) === '1'; } catch { return false; }
-}
-export function setIncludeMusicPref(on) {
-  try { localStorage.setItem(MUSIC_PREF_KEY, on ? '1' : '0'); } catch { /* private mode */ }
-}
-
 // Fire a flight_plan AI request for a saved flight. The watcher returns
 // {food, prep} in pairing_responses.payload, which we then merge into the
 // planned_flights row. includeCellar=false because the picks are already
 // known and we don't want the prompt to re-pick from the wider cellar.
-// includeMusic comes from the form's "Include music" box, or the remembered
-// choice when there is no form (a plan promoted from a guest's request).
-export async function requestFlightPlanEnrichment(plan, { includeMusic = includeMusicPref() } = {}) {
+// No music: a plan's soundtrack is added on its own with "Add music" (app.js,
+// requestMusic), once the plan is settled, so re-asking never pays for it.
+export async function requestFlightPlanEnrichment(plan) {
   const req = await createRequest({
     requestType: 'flight_plan',
     includeCellar: false,
@@ -82,9 +71,9 @@ export async function requestFlightPlanEnrichment(plan, { includeMusic = include
     // narrative, food_hint, notes_hint) with its service key. Sending the
     // flight inline used to blow the 4096-byte context cap on larger
     // flights; see hydratePlanContext() in watcher/src/index.js.
-    // include_music is sent explicitly both ways: the watcher treats a
-    // missing flag as "yes" for older app builds.
-    context: { planned_flight_id: plan.id, include_music: !!includeMusic },
+    // include_music:false for a watcher still running an older build, which
+    // treats a missing flag as "yes".
+    context: { planned_flight_id: plan.id, include_music: false },
   });
   const response = await waitForResponse(req.id);
   const payload = response.payload || {};
@@ -139,23 +128,8 @@ export async function requestFlightPlanEnrichment(plan, { includeMusic = include
 
     patch.picks = merged;
   }
+  // An existing soundtrack is left alone: this never writes the column.
   if (Object.keys(patch).length) await updatePlannedFlight(plan.id, patch);
-
-  // Soundtrack is patched SEPARATELY and tolerantly. planned_flights.soundtrack
-  // arrives with migration 0020, which is applied by hand in the SQL Editor - so
-  // between deploying this and running that, the column may not exist. Folding it
-  // into the patch above would make a missing column cost the whole enrichment
-  // its food, prep and outside pours. Degrading to "no soundtrack" is the right
-  // failure. Unticked "Include music" leaves an existing soundtrack alone: the
-  // watcher drops any it gets, and nothing here clears the column.
-  if (includeMusic && payload.soundtrack !== undefined) {
-    try {
-      await updatePlannedFlight(plan.id, { soundtrack: payload.soundtrack });
-      patch.soundtrack = payload.soundtrack;
-    } catch (e) {
-      console.warn('soundtrack not saved - is migration 0020 applied?', e.message);
-    }
-  }
 
   return { request: req, response, patch };
 }
