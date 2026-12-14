@@ -48,7 +48,13 @@ export async function requestFlightExtras({ themeHint }) {
 // payload.soundtrack.
 //   date:  a plan's occasion_date (YYYY-MM-DD). The watcher takes the season
 //          from it, and ignores today's time and weather when it isn't today.
-export async function requestMusic({ about, bottle = null, pours = [], food = [], title = null, theme = null, notes = null, date = null }) {
+// `decant_minutes` (bottle music only): the bottle is decanting for that
+// long, so the answer opens with instrumental tracks for the wait, each with
+// phase DECANT_PHASE (watcher/src/render.js uses the same label).
+export const DECANT_PHASE = 'While it breathes';
+export const isDecantMinutes = (m) => Number.isInteger(m) && m >= 5 && m <= 240;
+
+export async function requestMusic({ about, bottle = null, pours = [], food = [], title = null, theme = null, notes = null, date = null, decant_minutes = null }) {
   const cap = (s, n) => (s == null ? null : (String(s).trim().slice(0, n) || null));
   const req = await createRequest({
     requestType: 'drink_now',
@@ -64,6 +70,7 @@ export async function requestMusic({ about, bottle = null, pours = [], food = []
       theme: cap(theme, 80),
       notes: cap(notes, 300),
       date:  /^\d{4}-\d{2}-\d{2}$/.test(String(date || '')) ? date : null,
+      decant_minutes: about === 'bottle' && isDecantMinutes(decant_minutes) ? decant_minutes : null,
     },
   });
   return waitForResponse(req.id);
@@ -71,8 +78,9 @@ export async function requestMusic({ about, bottle = null, pours = [], food = []
 
 // "Music for this bottle" (bottle page).
 // `notes`: the ask the bottle was picked for (Pair or Drink now), when the
-// bottle page was opened from that answer.
-export async function requestBottleMusic(bottle, { notes = null } = {}) {
+// bottle page was opened from that answer. `decantMinutes`: started from the
+// decant timer (see requestMusic).
+export async function requestBottleMusic(bottle, { notes = null, decantMinutes = null } = {}) {
   const pick = (k) => bottle?.[k] ?? null;
   return requestMusic({
     about: 'bottle',
@@ -82,6 +90,7 @@ export async function requestBottleMusic(bottle, { notes = null } = {}) {
       style: pick('style'), sweetness: pick('sweetness'), body: pick('body'),
     },
     notes,
+    decant_minutes: decantMinutes,
   });
 }
 

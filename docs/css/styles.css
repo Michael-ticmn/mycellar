@@ -1720,6 +1720,22 @@ body.evening-mode main { max-width: none; padding: 0; }
 /* The bottle page's "Music for this bottle": the same filled button, on its
    own line above the music it brings, full width on a phone. */
 .bottle-music-action { margin: 0.75rem 0 0; }
+/* The decant timer on the bottle page: setup, a running clock, then a quiet
+   "ready to pour" card. */
+.decant { margin-top: 0.75rem; }
+.decant-card {
+  padding: 1rem; border: 1px solid var(--surface-2);
+  border-radius: var(--radius); background: var(--surface);
+  display: grid; gap: 0.6rem;
+}
+.decant-card h2, .decant-card p { margin: 0; }
+.decant-minutes { max-width: 9rem; }
+.decant-music { display: flex; gap: 0.6rem; align-items: flex-start; color: var(--text); font-size: 0.95rem; }
+.decant-music input { margin-top: 0.2rem; }
+.decant-label { font-size: 0.75rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+.decant-clock { font-size: 2.6rem; font-weight: 600; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.decant-card.done { border-color: var(--highlight); }
+.decant-done { font-size: 1.2rem; font-weight: 600; color: var(--highlight); }
 @media (max-width: 640px) { .add-music-btn { width: 100%; } }
 .ask-music .evening-player { margin: 0.5rem 0 1rem; }
 .evening-mini[hidden] { display: none; }

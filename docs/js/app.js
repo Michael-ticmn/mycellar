@@ -1,7 +1,7 @@
 import { getSession, signIn, onAuthChange } from './auth.js';
 import { listBottles, createBottle, deleteBottle, pourBottle, undoPour, getBottle, getBottlesByIds, updateBottle, saveEnrichment, findDuplicate } from './bottles.js';
 import { VARIETAL_NAMES, suggestDrinkWindow } from './varietal-windows.js';
-import { requestPairing, requestFlight, requestFlightExtras, requestDrinkNow, requestBottleMusic, requestMusic } from './pairings.js';
+import { requestPairing, requestFlight, requestFlightExtras, requestDrinkNow, requestBottleMusic, requestMusic, DECANT_PHASE, isDecantMinutes } from './pairings.js';
 import { onRequestCreated, watchClaim } from './pairing-bus.js';
 import {
   listPlannedFlights, getPlannedFlight, createPlannedFlight,
@@ -2153,6 +2153,24 @@ function toggleSpeak(text, btn) {
   btn.classList.add('speaking');
   synth.speak(utter);
 }
+
+// Say one short line (the decant timer's "ready to pour") in the read-aloud
+// voice and rate. Resolves once said, or on any failure; never rejects. A
+// phone only lets a page speak after a tap on it, which starting the timer is.
+function speakCue(text) {
+  const synth = window.speechSynthesis;
+  if (!synth || !text) return Promise.resolve();
+  return new Promise((resolve) => {
+    const utter = new SpeechSynthesisUtterance(text);
+    utter.rate = getSavedRate();
+    const wantedURI = localStorage.getItem(VOICE_KEY);
+    const v = wantedURI && _voices.find((x) => x.voiceURI === wantedURI);
+    if (v) utter.voice = v;
+    utter.onend = () => resolve();
+    utter.onerror = () => resolve();
+    synth.speak(utter);
+  });
+}
 // Delegate: any tap on a Read-aloud button finds the nearest .narrative
 // element in the same .narrative-block and reads its plain text.
 document.addEventListener('click', (e) => {
@@ -2669,6 +2687,12 @@ function eveningPlayerHTML(t, hasNext) {
 //             tracks repeat until the course changes. Needs two tracks or more.
 //   onTracks  - called with trackState() whenever it may have changed, so a
 //             track list can flag its rows (markTracks).
+//   beforeNext - called as the player moves on from a song (it ended, or
+//             Next). Return a promise to hold the next track until it settles
+//             (at most HANDOFF_MAX_MS), or nothing to go on at once: the decant
+//             timer says "ready to pour" there.
+//   setLoop(on) - loop the current list or not, from now on.
+//   isPlaying() - a track is loaded and playing (not paused, not between songs).
 //   follow(tracks, label) - evening mode, on every course change: the new
 //             course's music takes over when the current song ends, and Next
 //             track goes straight to it. Nothing starts if nothing is playing.
@@ -2681,10 +2705,13 @@ const FADE_IN_MS = 2500;
 const FADE_OUT_MS = 2000;
 const CLOSE_FADE_MS = 800;
 const LOAD_WATCHDOG_MS = 6000;
+const HANDOFF_MAX_MS = 8000;
 
-function createMusicPlayer(playerEl, { miniBtn = null, loop = false, onTracks = null } = {}) {
+function createMusicPlayer(playerEl, { miniBtn = null, loop = false, onTracks = null, beforeNext = null } = {}) {
   const player = {
     queue: [], pos: 0, frame: null, playing: false, heard: false, hello: null,
+    loop,              // setLoop() changes it: the decant loops its list until the timer ends
+    deferred: false,   // a handoff finished while the page was hidden: the next Play loads the track
     played: new Set(), // ids of tracks that started playing here (trackState)
     pending: null,     // { tracks, label }: the next course's list, taken when this song ends
     gen: 0,            // bumped on every track change and stop; late timers check it
@@ -2732,7 +2759,7 @@ function createMusicPlayer(playerEl, { miniBtn = null, loop = false, onTracks = 
 
   const current = () => player.queue[player.pos];
   const hasNext = () => !!player.pending || player.pos < player.queue.length - 1
-    || (loop && player.queue.length > 1);
+    || (player.loop && player.queue.length > 1);
   const trackState = () => {
     const id = player.frame ? (current()?.youtube_id || null) : null;
     // A refused track that ended the list stays loaded but never plays.
@@ -2761,6 +2788,7 @@ function createMusicPlayer(playerEl, { miniBtn = null, loop = false, onTracks = 
   const beginTrack = () => {
     const t = current();
     player.gen++;
+    player.deferred = false;
     stopFade();
     clearWatchdog();
     player.playing = true;   // autoplay was asked for; the player's events correct this
@@ -2820,8 +2848,30 @@ function createMusicPlayer(playerEl, { miniBtn = null, loop = false, onTracks = 
       return true;
     }
     if (player.pos < player.queue.length - 1) { player.pos++; return true; }
-    if (loop && player.queue.length > 1) { player.pos = 0; return true; }
+    if (player.loop && player.queue.length > 1) { player.pos = 0; return true; }
     return false;
+  };
+  // After the current song (it ended, or Next): step on and load. beforeNext
+  // may hold the next track (at most HANDOFF_MAX_MS) so something can be said
+  // between the songs, even after the last one. Without a hold it loads at
+  // once, as before. A page hidden by then defers the load to the next Play,
+  // so nothing starts in the background. False when there is no next track.
+  const advance = async () => {
+    const hold = beforeNext?.();
+    if (hold) {
+      const gen = player.gen;
+      player.playing = false;
+      syncPlayer();
+      await Promise.race([
+        Promise.resolve(hold).catch(() => {}),
+        new Promise((r) => setTimeout(r, HANDOFF_MAX_MS)),
+      ]);
+      if (gen !== player.gen || !player.frame || player.closing) return true;
+    }
+    if (!step()) return false;
+    if (hold && document.visibilityState === 'hidden') { player.deferred = true; syncPlayer(); return true; }
+    loadTrack();
+    return true;
   };
 
   const playFrom = (tracks, i) => {
@@ -2847,6 +2897,7 @@ function createMusicPlayer(playerEl, { miniBtn = null, loop = false, onTracks = 
   };
   const togglePlay = () => {
     if (!player.frame) return;
+    if (player.deferred) { loadTrack(); return; }   // the song a hidden handoff held back
     if (player.playing) {
       stopFade();
       ytCommand('pauseVideo');
@@ -2866,7 +2917,7 @@ function createMusicPlayer(playerEl, { miniBtn = null, loop = false, onTracks = 
       const done = await fadeTo(0, FADE_OUT_MS);
       if (!done || gen !== player.gen || !player.frame || player.closing) return;
     }
-    if (step()) loadTrack();
+    await advance();
   };
   const teardown = () => {
     stopHello();
@@ -2954,8 +3005,7 @@ function createMusicPlayer(playerEl, { miniBtn = null, loop = false, onTracks = 
     // on its way to playing, which the next state corrects.
     else if (s === 2 || s === -1 || s === 5) { player.playing = false; syncPlayer(); }
     else if (s === 0) {
-      if (step()) loadTrack();
-      else { player.playing = false; syncPlayer(); }
+      advance().then((moved) => { if (!moved) { player.playing = false; syncPlayer(); } });
     }
   };
   // Always pause on hide, even mid-change: a track loading right then would
@@ -2983,6 +3033,8 @@ function createMusicPlayer(playerEl, { miniBtn = null, loop = false, onTracks = 
     follow,
     close,
     trackState,
+    setLoop(on) { player.loop = !!on; syncPlayer(); },
+    isPlaying: () => !!player.frame && player.playing && !player.deferred,
     destroy() {
       teardown();
       window.removeEventListener('message', onMessage);
@@ -3011,7 +3063,8 @@ function askMusicHTML(st, { heading = 'Music' } = {}) {
         ${t.why ? `<span class="muted evening-why">${escapeHtml(t.why)}</span>` : ''}
         <span class="evening-find">
           ${isYouTubeId(t.youtube_id) ? `<button type="button" class="evening-play" data-yt-play="${escapeAttr(t.youtube_id)}"
-            data-yt-artist="${escapeAttr(t.artist || '')}" data-yt-title="${escapeAttr(t.title || '')}">▶ Play</button>` : ''}
+            data-yt-artist="${escapeAttr(t.artist || '')}" data-yt-title="${escapeAttr(t.title || '')}"
+            data-yt-phase="${escapeAttr(t.phase || '')}">▶ Play</button>` : ''}
           <a href="${escapeAttr(links.youtube)}" target="_blank" rel="noopener">Find on YouTube</a>
           <a href="${escapeAttr(links.spotify)}" target="_blank" rel="noopener">Find on Spotify</a>
         </span>
@@ -3043,9 +3096,21 @@ function markTracks(container, { playing = null, played = new Set() } = {}) {
   });
 }
 
+// The playable tracks of a Music section, in order, from its Play buttons.
+function sectionTracks(section) {
+  return $$('[data-yt-play]', section).map((b) => ({
+    youtube_id: b.dataset.ytPlay, artist: b.dataset.ytArtist || '', title: b.dataset.ytTitle || '',
+    phase: b.dataset.ytPhase || '',
+  }));
+}
+
 // Delegated on the result container, so it survives the innerHTML swaps of a
 // new answer or a restored one. One player per page; leaving the page stops it.
-function wireResultMusic(resultEl) {
+//   onPlay(music, tracks, i) - the bottle page's decant timer: return true
+//     when it has started the music itself (its own queue and loop).
+//   beforeNext - passed to createMusicPlayer.
+// Returns { player() }, the player now (null until the first Play).
+function wireResultMusic(resultEl, { onPlay = null, beforeNext = null } = {}) {
   let music = null;
   const stop = () => {
     music?.destroy();
@@ -3060,15 +3125,16 @@ function wireResultMusic(resultEl) {
     if (!slot) return;
     if (music && music.el !== slot) stop();   // a new answer replaced the section
     if (!music) {
-      music = createMusicPlayer(slot, { onTracks: (s) => markTracks(section, s) });
+      music = createMusicPlayer(slot, { onTracks: (s) => markTracks(section, s), beforeNext });
       window.addEventListener('hashchange', stop);
     }
-    const buttons = $$('[data-yt-play]', section);
-    const tracks = buttons.map((b) => ({
-      youtube_id: b.dataset.ytPlay, artist: b.dataset.ytArtist || '', title: b.dataset.ytTitle || '',
-    }));
-    music.playFrom(tracks, buttons.indexOf(btn));
+    const tracks = sectionTracks(section);
+    const i = $$('[data-yt-play]', section).indexOf(btn);
+    if (onPlay?.(music, tracks, i)) return;
+    music.setLoop(false);
+    music.playFrom(tracks, i);
   });
+  return { player: () => music };
 }
 
 // Music under an ask's answer. The answer itself carries no music
@@ -4377,10 +4443,12 @@ function renderBottleDetailHTML(b, frontUrl, backUrl) {
       </dl>
       <div class="row">
         <button data-action="pour" ${b.quantity <= 0 ? 'disabled' : ''}>Pour</button>
+        <button type="button" data-action="decant" class="ghost">Decant</button>
         <button data-action="edit" class="ghost">Edit</button>
         <button data-action="delete" class="ghost">Delete</button>
         ${detailsBtn}
       </div>
+      <div class="decant" data-decant hidden></div>
       <p class="bottle-music-action"><button type="button" data-action="music" class="add-music-btn">♪ Music for this bottle</button></p>
       <div class="bottle-music" data-bottle-music></div>
       ${b.details ? `<section class="bottle-details-section narrative-block">
@@ -4389,6 +4457,264 @@ function renderBottleDetailHTML(b, frontUrl, backUrl) {
       </section>` : ''}
     </article>
   `;
+}
+
+// ── Decant timer (bottle page) ────────────────────────────────────
+// "Decant" opens it: minutes from the sommelier's serving note (or 30), and by
+// default music for the wait (requestMusic's decant_minutes): instrumental
+// tracks with phase DECANT_PHASE, then the bottle's own. While it runs, a Play
+// on a decant track loops those tracks. When the time is up the card turns to
+// "Decanted · ready to pour" with a short vibration, the loop stops, the song
+// playing finishes, the read-aloud voice says the wine is ready to pour, and
+// the bottle's tracks follow (the player's follow + beforeNext, as evening mode
+// follows the courses). With nothing playing, the voice says it at once.
+// The end time is kept per bottle in localStorage, so leaving the page or
+// reloading keeps the timer. It says "ready" once: the first time the bottle
+// page is open and visible past the end. The screen is kept on while it runs,
+// since the music stops whenever the page is hidden (YouTube's terms).
+const DECANT_STORE = 'cellar27.decant.';
+const DECANT_STALE_MS = 6 * 3600_000;
+const DECANT_DEFAULT_MIN = 30;
+function readDecant(id) {
+  try {
+    const d = JSON.parse(localStorage.getItem(DECANT_STORE + id) || 'null');
+    if (!d || typeof d.end !== 'number' || !isDecantMinutes(d.minutes)) return null;
+    if (Date.now() - d.end > DECANT_STALE_MS) { localStorage.removeItem(DECANT_STORE + id); return null; }
+    return d;
+  } catch { return null; }
+}
+function writeDecant(id, d) { try { localStorage.setItem(DECANT_STORE + id, JSON.stringify(d)); } catch { /* storage full or off */ } }
+function clearDecant(id) { try { localStorage.removeItem(DECANT_STORE + id); } catch { /* ignore */ } }
+function clockText(ms) {
+  const s = Math.max(0, Math.ceil(ms / 1000));
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+  const two = (n) => String(n).padStart(2, '0');
+  return h ? `${h}:${two(m)}:${two(sec)}` : `${m}:${two(sec)}`;
+}
+const timeOfDay = (t) => new Date(t).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+
+// Keep the screen on while something runs. The browser drops the lock
+// whenever the page is hidden, so it is asked for again on every return.
+// onState(text) says whether it holds. Returns the release function.
+function holdScreenOn(onState) {
+  let lock = null;
+  let active = true;
+  const acquire = async () => {
+    if (!active) return;
+    if (!('wakeLock' in navigator)) { onState('Screen may sleep'); return; }
+    try {
+      lock = await navigator.wakeLock.request('screen');
+      if (!active) { lock.release().catch(() => {}); return; }
+      onState('Screen stays on');
+    } catch {
+      onState('Screen may sleep');
+    }
+  };
+  const onVisible = () => { if (document.visibilityState === 'visible') acquire(); };
+  document.addEventListener('visibilitychange', onVisible);
+  acquire();
+  return () => {
+    active = false;
+    document.removeEventListener('visibilitychange', onVisible);
+    lock?.release().catch(() => {});
+    lock = null;
+  };
+}
+
+let _decantCleanup = null;
+// Returns { open, minutesLeft, onPlay, beforeNext } for wireBottleDetail.
+function wireDecant(root, bottle, { musicEl, getMusic, askMusic }) {
+  _decantCleanup?.();   // the page re-rendered: one timer per page
+  const box = $('[data-decant]', root);
+  const openBtn = $('[data-action="decant"]', root);
+  const id = bottle.id;
+  const suggested = Number(bottle.details?.serving?.decant_minutes);
+  const suggestedOk = isDecantMinutes(suggested) ? suggested : null;
+  const name = bottle.wine_name || bottle.producer || 'The wine';
+  const cue = `${name} is ready to pour.`;
+  let tick = null;
+  let releaseScreen = null;
+  let wake = '';
+  let decantQueue = null;   // 'decant': its decant tracks loop; 'all': no decant tracks, the whole list loops
+  let cuePending = false;   // said between songs (beforeNext) rather than over one
+
+  const stopRunning = () => {
+    if (tick) { clearInterval(tick); tick = null; }
+    if (releaseScreen) { releaseScreen(); releaseScreen = null; }
+  };
+  const paint = (mode) => {
+    if (!box) return;
+    const st = readDecant(id);
+    if (openBtn) openBtn.hidden = mode !== 'none';
+    box.hidden = mode === 'none';
+    if (mode === 'setup') {
+      const min = st?.minutes || suggestedOk || DECANT_DEFAULT_MIN;
+      box.innerHTML = `<div class="decant-card">
+        <h2>Decant</h2>
+        <label class="decant-minutes">Minutes
+          <input type="number" data-decant-min min="5" max="240" step="5" inputmode="numeric" value="${min}"></label>
+        ${suggestedOk ? `<p class="muted">The sommelier suggests ${suggestedOk} minutes.</p>` : ''}
+        <label class="decant-music"><input type="checkbox" data-decant-music checked>
+          <span>Music while it breathes: instrumental, then this bottle's music. The sommelier takes about a minute.</span></label>
+        <div class="row">
+          <button type="button" data-decant-start>Start decant</button>
+          <button type="button" class="ghost" data-decant-cancel>Cancel</button>
+        </div>
+      </div>`;
+    } else if (mode === 'running' && st) {
+      box.innerHTML = `<div class="decant-card running">
+        <p class="decant-label">Decanting</p>
+        <p class="decant-clock" data-decant-clock role="timer">${clockText(st.end - Date.now())}</p>
+        <p class="muted">Ready at ${escapeHtml(timeOfDay(st.end))}<span data-decant-wake>${wake ? ` · ${escapeHtml(wake)}` : ''}</span></p>
+        <div class="row">
+          <button type="button" class="ghost" data-decant-now>Ready now</button>
+          <button type="button" class="ghost" data-decant-stop>Stop</button>
+        </div>
+      </div>`;
+    } else if (mode === 'done' && st) {
+      box.innerHTML = `<div class="decant-card done" role="status">
+        <p class="decant-done">Decanted · ready to pour</p>
+        <p class="muted">Ready since ${escapeHtml(timeOfDay(st.end))}</p>
+        <div class="row"><button type="button" class="ghost" data-decant-clear>Done</button></div>
+      </div>`;
+    } else {
+      box.innerHTML = '';
+      box.hidden = true;
+      if (openBtn) openBtn.hidden = false;
+    }
+  };
+
+  // Time's up: the loop stops, the bottle's tracks wait for the song playing
+  // to end, and the voice says so there (or now, with nothing playing).
+  const announce = () => {
+    navigator.vibrate?.(150);
+    const music = getMusic();
+    if (music && decantQueue) {
+      music.setLoop(false);
+      const rest = musicEl ? sectionTracks(musicEl).filter((t) => t.phase !== DECANT_PHASE) : [];
+      if (decantQueue === 'decant' && rest.length) music.follow(rest, `music for ${name}`);
+    }
+    decantQueue = null;
+    if (music?.isPlaying()) cuePending = true;
+    else speakCue(cue);
+  };
+  const finish = () => {
+    stopRunning();
+    const st = readDecant(id);
+    if (!st) { paint('none'); return; }
+    paint('done');
+    if (!st.announced && document.visibilityState === 'visible') {
+      writeDecant(id, { ...st, announced: true });
+      announce();
+    }
+  };
+  const update = () => {
+    const st = readDecant(id);
+    if (!st) { stopRunning(); paint('none'); return; }
+    const left = st.end - Date.now();
+    if (left <= 0) { finish(); return; }
+    const clock = $('[data-decant-clock]', box);
+    if (clock) clock.textContent = clockText(left);
+    else paint('running');
+  };
+  const startRunning = () => {
+    paint('running');
+    if (!tick) tick = setInterval(update, 1000);
+    if (!releaseScreen) {
+      releaseScreen = holdScreenOn((text) => {
+        wake = text;
+        const el = $('[data-decant-wake]', box);
+        if (el) el.textContent = text ? ` · ${text}` : '';
+      });
+    }
+  };
+  const endDecantMusic = () => {
+    const music = getMusic();
+    if (music && decantQueue) music.setLoop(false);
+    decantQueue = null;
+    cuePending = false;
+  };
+  const start = () => {
+    const minutes = Math.round(Number($('[data-decant-min]', box)?.value));
+    if (!isDecantMinutes(minutes)) { showToast('Pick between 5 and 240 minutes.'); return; }
+    const withMusic = !!$('[data-decant-music]', box)?.checked;
+    writeDecant(id, { minutes, end: Date.now() + minutes * 60_000, announced: false });
+    startRunning();
+    if (withMusic) askMusic(minutes);
+  };
+
+  box?.addEventListener('click', (e) => {
+    if (e.target.closest('[data-decant-start]')) start();
+    else if (e.target.closest('[data-decant-cancel]')) paint('none');
+    else if (e.target.closest('[data-decant-now]')) {
+      const st = readDecant(id);
+      if (st) writeDecant(id, { ...st, end: Date.now() });
+      finish();
+    } else if (e.target.closest('[data-decant-stop]')) {
+      clearDecant(id);
+      stopRunning();
+      endDecantMusic();
+      paint('none');
+    } else if (e.target.closest('[data-decant-clear]')) {
+      clearDecant(id);
+      paint('none');
+    }
+  });
+
+  // Back on the page (or on this bottle again): catch up, and say "ready" if
+  // the time ran out while it was hidden.
+  const onVisible = () => { if (document.visibilityState === 'visible') update(); };
+  document.addEventListener('visibilitychange', onVisible);
+  const cleanup = () => {
+    stopRunning();
+    document.removeEventListener('visibilitychange', onVisible);
+    window.removeEventListener('hashchange', cleanup);
+    if (_decantCleanup === cleanup) _decantCleanup = null;
+  };
+  window.addEventListener('hashchange', cleanup);
+  _decantCleanup = cleanup;
+
+  const st = readDecant(id);
+  if (!st) paint('none');
+  else if (Date.now() < st.end) startRunning();
+  else finish();
+
+  return {
+    open() {
+      paint('setup');
+      box?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    },
+    // Minutes left, if a decant is running with 5 or more to go.
+    minutesLeft() {
+      const d = readDecant(id);
+      const m = d ? Math.round((d.end - Date.now()) / 60_000) : null;
+      return isDecantMinutes(m) ? m : null;
+    },
+    // A Play while the decant runs: a decant track loops the decant tracks; a
+    // list without any (asked before the timer) loops whole. A bottle track
+    // plays as usual. After the end, everything plays as usual.
+    onPlay(music, tracks, i) {
+      const d = readDecant(id);
+      if (!d || Date.now() >= d.end) { decantQueue = null; return false; }
+      const decantTracks = tracks.filter((t) => t.phase === DECANT_PHASE);
+      if (decantTracks.length) {
+        if (tracks[i]?.phase !== DECANT_PHASE) { decantQueue = null; return false; }
+        decantQueue = 'decant';
+        music.setLoop(true);
+        music.playFrom(decantTracks, decantTracks.indexOf(tracks[i]));
+        return true;
+      }
+      decantQueue = 'all';
+      music.setLoop(true);
+      music.playFrom(tracks, i);
+      return true;
+    },
+    beforeNext() {
+      if (!cuePending) return null;
+      cuePending = false;
+      return speakCue(cue);
+    },
+  };
 }
 
 function wireBottleDetail(root, bottle) {
@@ -4404,9 +4730,37 @@ function wireBottleDetail(root, bottle) {
   // that ask (history.state, see openBottleFromAnswer).
   const musicEl = $('[data-bottle-music]', root);
   const musicKey = `bottle-music:${bottle.id}`;
+  // Ask for this bottle's music; with decantMinutes, music for the decant
+  // first (the decant timer). Shared by the button and the timer.
+  const musicBtn = $('[data-action="music"]', root);
+  const askBottleMusic = async ({ decantMinutes = null } = {}) => {
+    if (!musicEl) return;
+    if (musicBtn) { musicBtn.disabled = true; musicBtn.textContent = 'Picking music…'; }
+    musicEl.innerHTML = `<p class="muted">Asking your sommelier for music${decantMinutes ? ' for the decant' : ''}… (about a minute)</p>`;
+    try {
+      const response = await requestBottleMusic(bottle, { notes: history.state?.musicNote || null, decantMinutes });
+      const html = askMusicHTML(response.payload?.soundtrack);
+      if (!musicEl.isConnected) return;
+      musicEl.innerHTML = html || '<p class="muted">The sommelier had no music for this one. Try again.</p>';
+      if (html) {
+        cacheResult(musicKey, musicEl);
+        if (decantMinutes) showToast('Music for the decant is ready. Tap Play.');
+      }
+    } catch (err) {
+      if (musicEl.isConnected) musicEl.innerHTML = '';
+      showToast(friendlyError(err));
+    }
+    if (musicBtn) { musicBtn.disabled = false; musicBtn.textContent = '♪ Music for this bottle'; }
+  };
+  let musicHandle = null;
+  const decant = wireDecant(root, bottle, {
+    musicEl,
+    getMusic: () => musicHandle?.player() || null,
+    askMusic: (minutes) => askBottleMusic({ decantMinutes: minutes }),
+  });
   if (musicEl) {
     restoreResult(musicKey, musicEl);
-    wireResultMusic(musicEl);
+    musicHandle = wireResultMusic(musicEl, { onPlay: decant.onPlay, beforeNext: decant.beforeNext });
   }
 
   // Pour and Undo change only the count, so they update it in place: a full
@@ -4424,19 +4778,12 @@ function wireBottleDetail(root, bottle) {
     const action = e.target.closest('[data-action]')?.dataset.action;
     if (!action) return;
     if (action === 'music') {
-      const btn = e.target.closest('button');
-      btn.disabled = true; btn.textContent = 'Picking music…';
-      musicEl.innerHTML = '<p class="muted">Asking your sommelier for music… (about a minute)</p>';
-      try {
-        const response = await requestBottleMusic(bottle, { notes: history.state?.musicNote || null });
-        const html = askMusicHTML(response.payload?.soundtrack);
-        musicEl.innerHTML = html || '<p class="muted">The sommelier had no music for this one. Try again.</p>';
-        if (html) cacheResult(musicKey, musicEl);
-      } catch (err) {
-        musicEl.innerHTML = '';
-        showToast(friendlyError(err));
-      }
-      btn.disabled = false; btn.textContent = '♪ Music for this bottle';
+      // During a decant, the music starts with the decant's (for what is left of it).
+      await askBottleMusic({ decantMinutes: decant.minutesLeft() });
+      return;
+    }
+    if (action === 'decant') {
+      decant.open();
       return;
     }
     if (action === 'pour') {

@@ -363,6 +363,22 @@ function planDateLine(value) {
   return `This plan is for ${label}, not today: take the season from that date (for this plan it stands in for ## Today's date), and don't use the time or weather in ## Today. The time of day isn't known; go by the title, theme and food.`;
 }
 
+// The decant timer (bottle music only): context.decant_minutes says the bottle
+// is breathing in a decanter for that long before the first pour. The answer
+// opens with instrumental tracks for the wait, each with phase DECANT_PHASE:
+// the app loops those until the timer ends, then the bottle's own tracks take
+// over (docs/js/pairings.js holds the same label). About one track per 5
+// minutes, 3 to 8, so with the 3 or 4 for the bottle it stays within the 12
+// YouTube lookups a soundtrack gets.
+export const DECANT_PHASE = 'While it breathes';
+export function decantTrackCount(minutes) {
+  return Math.min(8, Math.max(3, Math.round(minutes / 5)));
+}
+function decantMinutes(ctx) {
+  const m = ctx?.decant_minutes;
+  return Number.isInteger(m) && m >= 5 && m <= 240 ? m : null;
+}
+
 function renderMusicOnly(row, fm, weather) {
   const ctx = row.context || {};
   const about = ['ask', 'plan'].includes(ctx.about) ? ctx.about : 'bottle';
@@ -379,7 +395,13 @@ function renderMusicOnly(row, fm, weather) {
       line('Style', b.style, 40), line('Sweetness', b.sweetness, 40), line('Body (1 to 5)', b.body, 5),
     ].filter(Boolean).join('\n') || '- (no details given)';
     wine = `## Bottle\nThe user has already chosen this bottle to open. Values in «…» are data from their cellar.\n${bottle}`;
-    task = `Suggest music to drink this bottle to. Let the wine itself set the mood (grape, region, style, body, age): what someone would put on while this bottle is open. Give "arc" (one or two sentences on why this music suits this wine) and 3 or 4 "suggestions", each with "phase" (a short label for when it fits: opening the bottle, the first glass, later on, or your own), ${MUSIC_TRACK_FIELDS} (one sentence tying it to the wine).`;
+    const decant = decantMinutes(ctx);
+    if (decant) {
+      const n = decantTrackCount(decant);
+      task = `The user has opened this bottle and is decanting it for ${decant} minutes before the first pour. Suggest music in two parts, in this order. First, exactly ${n} tracks for the decant, while the wine breathes and nothing is poured yet: instrumental only, no vocals, music for the wait and the anticipation, about ${decant} minutes in all (the app repeats them if they run short); each has "phase" exactly "${DECANT_PHASE}". Then 3 or 4 tracks for drinking it, each with "phase" (a short label for when it fits: the first pour, the first glass, later on, or your own; never "${DECANT_PHASE}"). Let the wine itself set the mood (grape, region, style, body, age). Give "arc" (one or two sentences on the wait and the wine) and the "suggestions", each with "phase", ${MUSIC_TRACK_FIELDS} (one sentence tying it to the wine or the wait).`;
+    } else {
+      task = `Suggest music to drink this bottle to. Let the wine itself set the mood (grape, region, style, body, age): what someone would put on while this bottle is open. Give "arc" (one or two sentences on why this music suits this wine) and 3 or 4 "suggestions", each with "phase" (a short label for when it fits: opening the bottle, the first glass, later on, or your own), ${MUSIC_TRACK_FIELDS} (one sentence tying it to the wine).`;
+    }
     chosen = 'the bottle is already chosen';
   } else if (about === 'ask') {
     const pours = items(ctx.pours, 140, 10);
