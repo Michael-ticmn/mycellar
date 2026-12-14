@@ -70,7 +70,9 @@ export async function requestMusic({ about, bottle = null, pours = [], food = []
 }
 
 // "Music for this bottle" (bottle page).
-export async function requestBottleMusic(bottle) {
+// `notes`: the ask the bottle was picked for (Pair or Drink now), when the
+// bottle page was opened from that answer.
+export async function requestBottleMusic(bottle, { notes = null } = {}) {
   const pick = (k) => bottle?.[k] ?? null;
   return requestMusic({
     about: 'bottle',
@@ -79,6 +81,7 @@ export async function requestBottleMusic(bottle) {
       vintage: pick('vintage'), region: pick('region'), country: pick('country'),
       style: pick('style'), sweetness: pick('sweetness'), body: pick('body'),
     },
+    notes,
   });
 }
 

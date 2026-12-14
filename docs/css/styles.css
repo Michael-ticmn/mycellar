@@ -1705,8 +1705,12 @@ body.evening-mode main { max-width: none; padding: 0; }
   min-height: 48px; padding: 0.55rem 1.25rem; line-height: 1.3;
   font-size: 1.05rem; font-weight: 600; white-space: normal;
 }
-/* One button per pick ("Which one are you opening?"), stacked. */
 .add-music-choices { display: grid; gap: 0.5rem; justify-items: start; }
+/* Pair and Drink now: music lives on the bottle page; this line says so. */
+.answer-open-hint { margin-top: 1rem; }
+/* The bottle page's "Music for this bottle": the same filled button, on its
+   own line above the music it brings, full width on a phone. */
+.bottle-music-action { margin: 0.75rem 0 0; }
 @media (max-width: 640px) { .add-music-btn { width: 100%; } }
 .ask-music .evening-player { margin: 0.5rem 0 1rem; }
 .evening-mini[hidden] { display: none; }
