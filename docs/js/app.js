@@ -309,11 +309,13 @@ async function addPlanMusic(planId, ctx) {
 function planMusicHTML(plan, pickBottles) {
   const ctx = planMusicContext(plan, pickBottles);
   const has = Array.isArray(plan.soundtrack?.suggestions) && plan.soundtrack.suggestions.length > 0;
+  // "Add music" is the filled, full-width button; "New music" on a plan that
+  // has music already is a quiet secondary action.
   const btn = ctx.pours.length
-    ? `<p class="plan-music-action"><button type="button" class="ghost" data-plan-music="${escapeAttr(JSON.stringify(ctx))}">${has ? 'New music' : 'Add music'}</button></p>`
+    ? `<p class="plan-music-action"><button type="button" class="${has ? 'ghost' : 'add-music-btn'}" data-plan-music="${escapeAttr(JSON.stringify(ctx))}">${has ? 'New music' : '♪ Add music'}</button></p>`
     : '';
   if (has) return soundtrackHTML(plan, { extraHTML: btn });
-  return `<section class="planned-soundtrack"><h2>Music</h2>
+  return `<section class="planned-soundtrack add-music-card"><h2>Music</h2>
     <p class="muted">Add music once the plan is settled: the sommelier picks 3 or 4 tracks for each course, and evening mode plays them as the courses change.</p>
     ${btn}
   </section>`;
@@ -2303,6 +2305,7 @@ function mountFlight() {
           savable: true,
           context: { theme, guests, length, food, notes },
           cacheKey: 'flight',
+          lineup: true,   // a flight pours every pick: one music request for all of them
           musicNote: [theme && `A ${String(theme).replace(/_/g, ' ')} flight`, food && `Food: ${food}`, notes]
             .filter(Boolean).join('. ') || null,
         });
@@ -2961,11 +2964,11 @@ function createMusicPlayer(playerEl, { miniBtn = null, loop = false } = {}) {
 // A Music section with Play buttons: under an answer once "Add music" has
 // brought its tracks, and on the bottle page. Play buttons carry their track,
 // so the section still works after restoreResult() puts the cached HTML back.
-function askMusicHTML(st) {
+function askMusicHTML(st, { heading = 'Music' } = {}) {
   const list = (Array.isArray(st?.suggestions) ? st.suggestions : []).filter((t) => t && (t.artist || t.title));
   if (!list.length) return '';
   return `<section class="ask-music" data-music-section>
-    <h2>Music</h2>
+    <h2>${escapeHtml(heading)}</h2>
     ${st.arc ? `<p class="muted">${escapeHtml(st.arc)}</p>` : ''}
     <div class="evening-player" data-player hidden></div>
     <ul class="evening-tracks">${list.map((t) => {
@@ -3013,24 +3016,59 @@ function wireResultMusic(resultEl) {
   });
 }
 
-// The Music section under an ask's answer (pairing, flight, drink now). The
-// answer itself carries no music (pairings.js): this is an "Add music" button
-// for the picks shown. The button carries its whole request, so it still works
-// on a restored view (restoreResult keeps only HTML). An answer from before
-// this change may hold a soundtrack; that one shows as it always did.
+// A bottle named short enough for a button: producer, wine, vintage.
+function shortBottleName(b) {
+  return `${[b?.producer, b?.wine_name].filter(Boolean).join(' ')}${b?.vintage ? ` ${b.vintage}` : ''}`;
+}
+// The bottle fields a music request carries (pairings.js requestMusic).
+function musicBottle(b) {
+  const pick = (k) => b?.[k] ?? null;
+  return {
+    producer: pick('producer'), wine_name: pick('wine_name'), varietal: pick('varietal'),
+    vintage: pick('vintage'), region: pick('region'), country: pick('country'),
+    style: pick('style'), sweetness: pick('sweetness'), body: pick('body'),
+  };
+}
+
+// The Music card under an ask's answer. The answer itself carries no music
+// (pairings.js); the card asks for it. Pair and Drink now suggest
+// ALTERNATIVES (open one of them), so the card has one button per pick
+// ("Which one are you opening?") and the music is for that bottle. Sending
+// them all once had the sommelier picture three bottles open at once. A Flight
+// pours every pick, so it gets one "Add music" for the lineup (opts.lineup).
+// Each button carries its whole request, so a restored view (restoreResult
+// keeps only HTML) still works. An answer from before "Add music" may hold a
+// soundtrack; that one shows as it always did.
 function answerMusicHTML(response, recs, byId, opts = {}) {
   if (response.payload?.soundtrack) return askMusicHTML(response.payload.soundtrack);
-  const pours = recs.map((r) => byId.get(r.bottle_id)).filter(Boolean).map(pourLabel).filter(Boolean);
-  if (!pours.length) return '';
-  const ctx = { about: 'ask', pours, notes: opts.musicNote || null };
-  return `<section class="ask-music" data-add-music-section${opts.cacheKey ? ` data-cache-key="${escapeAttr(opts.cacheKey)}"` : ''}>
-    <button type="button" class="ghost" data-add-music="${escapeAttr(JSON.stringify(ctx))}">Add music</button>
+  const bottles = recs.map((r) => byId.get(r.bottle_id)).filter(Boolean);
+  if (!bottles.length) return '';
+  const button = (ctx, label, musicFor) => `<button type="button" class="add-music-btn"
+      data-add-music="${escapeAttr(JSON.stringify(ctx))}" data-label="${escapeAttr(label)}"${musicFor ? ` data-music-for="${escapeAttr(musicFor)}"` : ''}>${escapeHtml(label)}</button>`;
+  const notes = opts.musicNote || null;
+  let hint, buttons;
+  if (opts.lineup) {
+    hint = 'The sommelier picks 3 or 4 tracks for this flight and the moment. Takes about a minute.';
+    buttons = button({ about: 'ask', pours: bottles.map(pourLabel).filter(Boolean), notes }, '♪ Add music', '');
+  } else if (bottles.length === 1) {
+    hint = 'The sommelier picks 3 or 4 tracks for this bottle and the moment. Takes about a minute.';
+    buttons = button({ about: 'bottle', bottle: musicBottle(bottles[0]), notes }, '♪ Add music', shortBottleName(bottles[0]));
+  } else {
+    hint = 'Which one are you opening? The sommelier picks 3 or 4 tracks for it. Takes about a minute.';
+    buttons = bottles.map((b) => button({ about: 'bottle', bottle: musicBottle(b), notes }, `♪ ${shortBottleName(b)}`, shortBottleName(b))).join('');
+  }
+  return `<section class="ask-music add-music-card" data-add-music-section${opts.cacheKey ? ` data-cache-key="${escapeAttr(opts.cacheKey)}"` : ''}>
+    <h2>Music</h2>
+    <p class="muted">${hint}</p>
+    <div class="add-music-choices">${buttons}</div>
   </section>`;
 }
 
-// "Add music": one music-only request, then the usual Music section in place
-// of the button (its Play buttons use the player wireResultMusic set up). The
-// answer is cached again with its music, so coming back keeps it.
+// A tap on one of the card's buttons: one music-only request, then the usual
+// Music section (its Play buttons use the player wireResultMusic set up)
+// UNDER the card, replacing music from an earlier tap. The card stays, so the
+// host can pick a different bottle. The answer is cached again with its
+// music, so coming back keeps it.
 function wireAddMusic(resultEl) {
   resultEl.addEventListener('click', async (e) => {
     const btn = e.target.closest('[data-add-music]');
@@ -3038,28 +3076,33 @@ function wireAddMusic(resultEl) {
     const section = btn.closest('[data-add-music-section]');
     let ctx;
     try { ctx = JSON.parse(btn.dataset.addMusic); } catch { return; }
-    btn.disabled = true;
+    const buttons = $$('[data-add-music]', section);
+    buttons.forEach((b) => { b.disabled = true; });
     btn.textContent = 'Picking music…';
     const note = document.createElement('p');
     note.className = 'muted';
     note.textContent = 'Asking your sommelier for music… (about a minute)';
     section.appendChild(note);
-    const giveBack = (msg) => {
+    const ready = () => {
       note.remove();
-      btn.disabled = false;
-      btn.textContent = 'Add music';
-      showToast(msg);
+      buttons.forEach((b) => { b.disabled = false; b.textContent = b.dataset.label || '♪ Add music'; });
     };
     try {
       const response = await requestMusic(ctx);
       if (!section.isConnected) return;   // a new answer replaced this one meanwhile
-      const html = askMusicHTML(response.payload?.soundtrack);
-      if (!html) { giveBack('The sommelier came back without music. Try again.'); return; }
+      const forName = btn.dataset.musicFor || '';
+      const html = askMusicHTML(response.payload?.soundtrack, { heading: forName ? `Music for ${forName}` : 'Music' });
+      if (!html) { ready(); showToast('The sommelier came back without music. Try again.'); return; }
+      // A single button has done its job; asking again means new music.
+      if (buttons.length === 1) btn.dataset.label = '♪ New music';
+      ready();
+      const prev = section.nextElementSibling;
+      if (prev && prev.matches('[data-added-music]')) prev.remove();   // removing it stops its player
+      section.insertAdjacentHTML('afterend', `<div data-added-music>${html}</div>`);
       const key = section.dataset.cacheKey;
-      section.outerHTML = html;
       if (key) cacheResult(key, resultEl);
     } catch (err) {
-      if (section.isConnected) giveBack(friendlyError(err));
+      if (section.isConnected) { ready(); showToast(friendlyError(err)); }
     }
   });
 }
@@ -3196,7 +3239,7 @@ async function mountEvening(root, id) {
       }
     } catch (err) {
       btn.disabled = false;
-      btn.textContent = 'Add music';
+      btn.textContent = '♪ Add music';
       showToast(friendlyError(err));
     }
   };
@@ -3370,7 +3413,7 @@ function eveningPourHTML(plan, slide, nextSlide, pourCount) {
 function eveningMusicHTML(plan, phases, phaseIdx, pinned, isWelcome) {
   if (!phases.length) {
     return `<h2>Music</h2><p class="muted">No music on this plan yet. The sommelier can pick 3 or 4 tracks for each course; it takes about a minute.</p>
-      <p><button type="button" data-evening-add-music>Add music</button></p>`;
+      <p><button type="button" class="add-music-btn" data-evening-add-music>♪ Add music</button></p>`;
   }
   const arc = plan.soundtrack?.arc;
   const phase = phases[phaseIdx] || phases[0];
@@ -3753,7 +3796,7 @@ async function mountDrinkNow() {
         const { response } = await requestDrinkNow({ notes });
         await renderRecommendations(dnResult, response, {
           cacheKey: 'drink-now',
-          musicNote: `Opening tonight${notes ? `: ${notes}` : ''}`,
+          musicNote: notes ? `What they asked for: ${notes}` : null,
         });
         cacheResult('drink-now', dnResult);
       });

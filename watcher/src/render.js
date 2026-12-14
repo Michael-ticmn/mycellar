@@ -383,8 +383,11 @@ function renderMusicOnly(row, fm, weather) {
     chosen = 'the bottle is already chosen';
   } else if (about === 'ask') {
     const pours = items(ctx.pours, 140, 10);
-    wine = `## Wines\nThe user has settled on these wines from their cellar to open. Values in «…» are data from their cellar.\n${pours.map((p) => `- ${p}`).join('\n') || '- (none given)'}`;
-    task = `Suggest music to go with these wines. Let the wines and the occasion set the mood: what someone would put on while they are open. Give "arc" (one or two sentences on why this music suits these wines and the moment) and 3 or 4 "suggestions", each with "phase" (a short label for when it fits: opening the first bottle, with the food, later on, or your own), ${MUSIC_TRACK_FIELDS} (one sentence tying it to a wine or the moment).`;
+    // An ask's answer sends 'ask' only for a Flight, whose picks are all
+    // poured. Pair and Drink now picks are alternatives, so the app asks for
+    // the one bottle the host opens ('bottle') instead.
+    wine = `## Wines\nA flight the user is pouring from their cellar, all of these, in this order. Values in «…» are data from their cellar.\n${pours.map((p, i) => `${i + 1}. ${p}`).join('\n') || '(none given)'}`;
+    task = `Suggest music for this flight, as it moves from the first pour to the last. Let the wines and the occasion set the mood. Give "arc" (one or two sentences on why this music suits these wines and the moment) and 3 or 4 "suggestions", each with "phase" (a short label for when it fits: the first pour, the middle of the flight, the last pour, or your own), ${MUSIC_TRACK_FIELDS} (one sentence tying it to a wine or the moment).`;
     chosen = 'the wines are already chosen';
   } else {
     const pours = items(ctx.pours, 140, 10);
